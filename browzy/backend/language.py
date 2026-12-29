@@ -268,10 +268,10 @@ def normalize_command(text: str) -> str:
     if action == "play":
         if query:
             return f"play {query}" + (f" on {platform}" if platform else "")
-        if platform:
-            return f"open {platform}"
-        # "गाणं लाव" / "gaana chalao" — play something, YouTube is the default.
-        return "play music on youtube"
+        # "gaana chalao" / "youtube kholo aur gaana chalao" - the user
+        # asked to play, so keep the playback intent instead of downgrading it
+        # to a plain site open. YouTube remains the default player.
+        return f"play music on {platform or 'youtube'}"
     if action == "search":
         if query:
             return f"search {query}" + (f" on {platform}" if platform else "")

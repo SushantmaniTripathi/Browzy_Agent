@@ -66,6 +66,12 @@ def test_price_question_without_a_verb_is_still_a_comparison():
     )
 
 
+def test_play_without_a_specific_query_keeps_playback_intent():
+    assert normalize_command("youtube kholo aur gaana chalao") == "play music on youtube"
+    assert normalize_command("spotify pe music chalao") == "play music on spotify"
+    assert normalize_command("gaana chalao") == "play music on youtube"
+
+
 def test_devanagari_fill_form():
     assert (
         normalize_command("\u092e\u093e\u091d\u093e \u092b\u0949\u0930\u094d\u092e \u092d\u0930\u093e\u092f\u091a\u093e \u0906\u0939\u0947")
