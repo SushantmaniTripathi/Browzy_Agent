@@ -384,7 +384,8 @@ async def learn_from_page(
     With ``stable_only`` the value must be identical to the previous inspection
     of the same page, so a half-typed word is not saved while the panel polls.
     """
-    profile = profile or load_profile()
+    if profile is None:
+        profile = load_profile()
     try:
         fields = await collect_fields(page)
     except Exception as exc:
@@ -887,7 +888,8 @@ async def autofill(
     llm_map: Optional[Callable[[List[str], List[str]], Awaitable[Dict[str, str]]]] = None,
 ) -> Dict[str, Any]:
     """Match the page's visible fields against the profile and fill them."""
-    profile = profile or load_profile()
+    if profile is None:
+        profile = load_profile()
     available = [k for k, v in profile.items() if str(v or "").strip()]
     scan = await scan_page(page)
     fields = scan.get("fields") or []

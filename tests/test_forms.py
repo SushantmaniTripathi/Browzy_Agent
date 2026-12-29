@@ -8,6 +8,8 @@ or with pytest:
 
 from __future__ import annotations
 
+import asyncio
+import re
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -34,6 +36,86 @@ def field(**kwargs: Any) -> Dict[str, Any]:
     base = {"label": "", "name": "", "id": "", "placeholder": "", "autocomplete": ""}
     base.update(kwargs)
     return base
+
+
+class FakeLocator:
+    def __init__(self, frame, idx: int):
+        self.frame = frame
+        self.idx = idx
+
+    @property
+    def first(self):
+        return self
+
+    async def scroll_into_view_if_needed(self, timeout=None):
+        return None
+
+    async def fill(self, value, timeout=None):
+        self.frame.values[self.idx] = value
+
+    async def input_value(self):
+        return self.frame.values.get(self.idx, "")
+
+
+class FakeFrame:
+    def __init__(self, fields: List[Dict[str, Any]], url: str):
+        self.fields = fields
+        self.url = url
+        self.values = {f["idx"]: f.get("value", "") for f in fields}
+
+    def is_detached(self):
+        return False
+
+    async def evaluate(self, script):
+        return [
+            dict(f, value=self.values.get(f["idx"], f.get("value", "")))
+            for f in self.fields
+        ]
+
+    def locator(self, selector: str):
+        match = re.search(r'data-browzy-field="(\d+)"', selector)
+        idx = int(match.group(1)) if match else 0
+        return FakeLocator(self, idx)
+
+
+class FakePage:
+    def __init__(self, fields: List[Dict[str, Any]], url: str = "https://example.com/apply"):
+        self.url = url
+        self.frames = [FakeFrame(fields, url)]
+
+
+def email_fields() -> List[Dict[str, Any]]:
+    return [
+        {
+            "idx": 0,
+            "tag": "input",
+            "type": "text",
+            "id": "",
+            "name": "email",
+            "placeholder": "",
+            "ariaLabel": "",
+            "autocomplete": "email",
+            "label": "Email address",
+            "value": "",
+            "options": [],
+        }
+    ]
+
+
+def test_autofill_respects_explicit_empty_profile():
+    with temp_profile():
+        forms.save_profile({"email": "saved@example.com"})
+        empty_page = FakePage(email_fields())
+        result = asyncio.run(forms.autofill(empty_page, profile={}))
+        assert result["filled"] == 0
+        assert empty_page.frames[0].values[0] == ""
+
+        explicit_page = FakePage(email_fields())
+        result = asyncio.run(
+            forms.autofill(explicit_page, profile={"email": "explicit@example.com"})
+        )
+        assert result["filled"] == 1
+        assert explicit_page.frames[0].values[0] == "explicit@example.com"
 
 
 def test_normalize_tokens_and_candidate_strings():
