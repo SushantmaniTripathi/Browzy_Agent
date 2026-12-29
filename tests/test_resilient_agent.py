@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import re
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -256,13 +257,18 @@ def test_flight_parser_reads_one_way_morning_bombay_query():
     assert plan is not None
     assert plan["origin"] == "Mumbai"
     assert plan["destination"] == "Hyderabad"
-    assert plan["travel_date"] == "2026-11-24"
+    # A bare day/month resolves to its next occurrence, so compute the
+    # expectation instead of pinning it to the year the test was written.
+    expected = date(date.today().year, 11, 24)
+    if expected < date.today():
+        expected = date(expected.year + 1, 11, 24)
+    assert plan["travel_date"] == expected.isoformat()
     assert plan["trip_type"] == "one_way"
     assert plan["trip_type_explicit"] == "one_way"
     assert plan["time_preference"] == "morning"
     url = google_flights_search_url(plan)
     assert "one+way" in url.lower() or "one way" in url.lower()
-    assert "BOM.HYD.2026-11-24" in url
+    assert f"BOM.HYD.{expected.isoformat()}" in url
 
 
 def test_happy_path_needs_no_model():
