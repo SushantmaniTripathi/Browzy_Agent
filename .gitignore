@@ -1,16 +1,20 @@
 # Python
 venv/
 .venv/
+**/venv/
 __pycache__/
+**/__pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+**/.pytest_cache/
 .mypy_cache/
 
 # Local configuration and runtime data
 .env
 .env.*
 !.env.example
+browzy/.env
 *.db
 uploads/
 data/
@@ -27,3 +31,13 @@ runtime/chrome/UserData_*/
 *.log
 Thumbs.db
 Desktop.ini
+
+# Browzy extension packages and local signing key
+browzy/extension.pem
+browzy/extension.crx
+browzy/extension.zip
+
+# Generated evaluation outputs
+evals/failures.jsonl
+evals/report.json
+evals/traces.jsonl
