@@ -507,6 +507,9 @@ def match_field_key(meta: Dict[str, Any], available_keys: List[str]) -> Optional
     ``email`` instead of ``street_address``. Exact matched aliases win, and a tie
     between two different keys is treated as ambiguous and skipped.
     """
+    if is_blocked(meta):
+        return None
+
     autocomplete = (meta.get("autocomplete") or "").lower().split()
     for token in autocomplete:
         mapped = AUTOCOMPLETE_MAP.get(token)
@@ -515,9 +518,6 @@ def match_field_key(meta: Dict[str, Any], available_keys: List[str]) -> Optional
 
     candidates = candidate_strings(meta)
     normalized = [normalize_string(c) for c in candidates]
-
-    if is_blocked(meta):
-        return None
 
     scores: Dict[str, int] = {}
     for key in available_keys:

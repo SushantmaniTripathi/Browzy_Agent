@@ -71,6 +71,15 @@ def test_match_field_key_uses_autocomplete_and_available_keys():
     assert forms.match_field_key(field(label="Something unrelated"), forms.SCHEMA_KEYS) is None
 
 
+def test_blocked_field_is_not_matched_even_with_autocomplete():
+    meta = field(label="Search by email", autocomplete="email")
+    assert forms.is_blocked(meta)
+    assert forms.match_field_key(meta, forms.SCHEMA_KEYS) is None
+
+    coupon = field(label="Apply coupon", autocomplete="given-name")
+    assert forms.match_field_key(coupon, forms.SCHEMA_KEYS) is None
+
+
 def test_is_blocked_protects_sensitive_and_ephemeral_fields():
     blocked_labels = [
         "Search products",
