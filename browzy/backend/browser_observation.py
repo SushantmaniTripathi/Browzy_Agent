@@ -58,11 +58,13 @@ _OBSERVE_JS = r"""
 
 _FINGERPRINT_JS = r"""
 () => {
-  const els = document.querySelectorAll('a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=menuitem], [role=tab]');
+  const els = document.querySelectorAll('a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=menuitem], [role=tab], [contenteditable="true"]');
   const names = [];
   for (const el of Array.from(els).slice(0, 150)) {
     const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
     if (rect.width < 2 || rect.height < 2) continue;
+    if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
     const label = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().slice(0, 40);
     names.push((el.getAttribute('role') || el.tagName) + ':' + label);
   }

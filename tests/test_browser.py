@@ -149,6 +149,15 @@ def test_observe_page_returns_ok_false_when_evaluate_fails():
     assert "page crashed" in result["error"]
 
 
+def test_fingerprint_script_covers_contenteditable_and_hidden_controls():
+    script = browser_observation._FINGERPRINT_JS
+    assert '[contenteditable="true"]' in script
+    assert "[contenteditable=\"true\"]" in browser_observation._OBSERVE_JS
+    assert "style.visibility === 'hidden'" in script
+    assert "style.display === 'none'" in script
+    assert "style.opacity === '0'" in script
+
+
 def test_observe_page_rejects_non_dict_and_non_list_payloads():
     for payload in (None, [], "text"):
         result = asyncio.run(browser_observation.observe_page(FakePage(evaluate_result=payload)))
