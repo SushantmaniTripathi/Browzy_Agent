@@ -228,6 +228,20 @@ def test_error_detail_handles_common_payload_shapes():
     )
 
 
+def test_json_payload_rejects_malformed_provider_responses():
+    assert voice._json_payload(FakeResponse(payload={"text": "hi"}), "Groq") == {"text": "hi"}
+    for response in (
+        FakeResponse(payload=[1, 2]),
+        FakeResponse(payload=ValueError("not json")),
+    ):
+        try:
+            voice._json_payload(response, "Groq")
+        except voice.VoiceError as exc:
+            assert "Groq" in str(exc)
+        else:  # pragma: no cover - assertion helper
+            raise AssertionError("malformed payload should raise VoiceError")
+
+
 def test_friendly_maps_status_codes_to_actionable_messages():
     unauthorized = voice._friendly("Groq", FakeResponse(401, {"error": {"message": "bad"}}))
     assert "rejected the API key" in str(unauthorized)

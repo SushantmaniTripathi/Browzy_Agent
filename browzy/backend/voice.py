@@ -312,6 +312,18 @@ def _error_detail(response: httpx.Response) -> str:
     return str(payload)[:300]
 
 
+def _json_payload(response: httpx.Response, provider: str) -> Dict[str, Any]:
+    try:
+        payload = response.json()
+    except Exception as exc:
+        raise VoiceError(
+            f"{provider} returned a response Browzy could not read."
+        ) from exc
+    if not isinstance(payload, dict):
+        raise VoiceError(f"{provider} returned an unexpected response.")
+    return payload
+
+
 def _friendly(provider: str, response: httpx.Response) -> VoiceError:
     detail = _error_detail(response)
     if response.status_code in (401, 403):
@@ -361,7 +373,7 @@ async def _groq(data: bytes, filename: str, content_type: str, language: Optiona
         )
     if response.status_code != 200:
         raise _friendly("Groq", response)
-    payload = response.json()
+    payload = _json_payload(response, "Groq")
     return str(payload.get("text") or ""), None
 
 
@@ -389,7 +401,7 @@ async def _sarvam(data: bytes, filename: str, content_type: str, language: Optio
                 files={"file": (filename, data, content_type)},
             )
             if response.status_code == 200:
-                payload = response.json()
+                payload = _json_payload(response, "Sarvam")
                 return str(payload.get("transcript") or ""), payload.get("language_code")
             last = response
             if response.status_code not in (400, 404, 422):
@@ -420,7 +432,7 @@ async def _openai(data: bytes, filename: str, content_type: str, language: Optio
         )
     if response.status_code != 200:
         raise _friendly("OpenAI", response)
-    payload = response.json()
+    payload = _json_payload(response, "OpenAI")
     return str(payload.get("text") or ""), None
 
 
@@ -443,7 +455,7 @@ async def _deepgram(data: bytes, filename: str, content_type: str, language: Opt
         )
     if response.status_code != 200:
         raise _friendly("Deepgram", response)
-    payload = response.json()
+    payload = _json_payload(response, "Deepgram")
     try:
         channel = payload["results"]["channels"][0]
         return str(channel["alternatives"][0]["transcript"] or ""), channel.get("detected_language")
