@@ -49,6 +49,14 @@ def init_db():
             )
         """)
 
+        # Older databases predate per-message UI metadata (clickable choices).
+        # Add the column in place so existing chats keep working.
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(chats)").fetchall()
+        }
+        if "metadata" not in columns:
+            conn.execute("ALTER TABLE chats ADD COLUMN metadata TEXT")
+
         # Create index for session queries
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_chats_session_id
@@ -129,12 +137,19 @@ def init_db():
 # CHAT FUNCTIONS
 # ============================================================================
 
-def save_message(session_id: str, role: str, content: str, model: str = None, msg_type: str = 'normal') -> int:
+def save_message(session_id: str, role: str, content: str, model: str = None, msg_type: str = 'normal', metadata: dict = None) -> int:
     """Save a chat message to the database."""
     with get_db() as conn:
         cursor = conn.execute(
-            "INSERT INTO chats (session_id, role, content, model, type) VALUES (?, ?, ?, ?, ?)",
-            (session_id, role, content, model, msg_type)
+            "INSERT INTO chats (session_id, role, content, model, type, metadata) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                session_id,
+                role,
+                content,
+                model,
+                msg_type,
+                json.dumps(metadata) if metadata else None,
+            )
         )
         # Update session message count and timestamp
         conn.execute(
@@ -150,13 +165,25 @@ def save_message(session_id: str, role: str, content: str, model: str = None, ms
 
 
 def get_session_messages(session_id: str) -> List[Dict[str, Any]]:
-    """Get all messages for a session."""
+    """Get all messages for a session, with parsed UI metadata."""
     with get_db() as conn:
         rows = conn.execute(
             "SELECT * FROM chats WHERE session_id = ? ORDER BY timestamp ASC",
             (session_id,)
         ).fetchall()
-        return [dict(row) for row in rows]
+        messages: List[Dict[str, Any]] = []
+        for row in rows:
+            message = dict(row)
+            raw = message.get("metadata")
+            if raw:
+                try:
+                    message["metadata"] = json.loads(raw)
+                except (TypeError, ValueError):
+                    message["metadata"] = None
+            else:
+                message["metadata"] = None
+            messages.append(message)
+        return messages
 
 
 def get_recent_sessions(limit: int = 20) -> List[Dict[str, Any]]:
