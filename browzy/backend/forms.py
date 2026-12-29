@@ -68,7 +68,7 @@ _LEGACY_DEFAULT_PROFILE: Dict[str, str] = {
     "last_name": "Sharma",
     "full_name": "Aarav Sharma",
     "email": "aarav.sharma@example.com",
-    "phone": "+919876543210",
+    "phone": "+9198765430",
     "street_address": "123 Marine Drive",
     "address_line2": "",
     "city": "Mumbai",
@@ -82,11 +82,11 @@ _LEGACY_DEFAULT_PROFILE: Dict[str, str] = {
 # Canonical key -> the many ways a site may spell it. Order inside the list does
 # not matter; matching scores by alias length, so "email address" beats "address".
 SYNONYM_MAP: Dict[str, List[str]] = {
-    "first_name": ["first name", "firstname", "fname", "given name", "forename", "first"],
+    "first_name": ["first name", "firstname", "fname", "Given name", "forename", "first","First and middle name"],
     "middle_name": ["middle name", "middlename", "middle", "middle initial", "additional name"],
-    "last_name": ["last name", "lastname", "lname", "surname", "family name", "last"],
+    "last_name": ["last name", "lastname", "Last name","lname", "surname", "family name", "last"],
     "full_name": ["full name", "fullname", "name", "your name", "complete name", "full"],
-    "email": ["email", "e mail", "email address", "mail id", "email id", "emailaddress"],
+    "email": ["email", "e mail", "email address", "mail id","Email", "email id", "emailaddress"],
     "phone": [
         "phone", "telephone", "mobile", "mobile number", "contact number",
         "phone number", "cell", "cellphone", "whatsapp", "tel",
@@ -148,13 +148,6 @@ SKIP_TOKENS = (
     "invite code", "invite link", "access code", "join code", "join link",
     "code or link", "link or code", "enter a code", "enter code",
 )
-
-SKIP_TYPES = {
-    "hidden", "password", "submit", "button", "reset", "file", "checkbox", "radio",
-    "image", "range", "color", "search", "date", "time", "datetime-local", "month",
-    "week", "number", "url",
-}
-
 
 def normalize_string(text: str) -> str:
     """Strip casing, punctuation, spaces and separators: 'Full Name' -> 'fullname'."""
@@ -242,6 +235,42 @@ def save_profile(
         print(f"[Forms] Could not save profile: {exc}", flush=True)
 
 
+def reconcile_form_sources(active_url: Optional[str] = None, has_form: bool = False) -> List[Dict[str, Any]]:
+    """Keep only provenance for a form that is live in the focused browser tab.
+
+    Document sources such as a resume or Aadhaar card are durable vault
+    provenance. ``kind=form`` sources are transient and must not survive closing
+    the form tab, switching to another form, or leaving the form page.
+    """
+    from urllib.parse import urlparse
+
+    profile = load_profile()
+    sources = load_sources()
+    host = ""
+    if active_url and has_form:
+        try:
+            host = urlparse(active_url).hostname or ""
+        except Exception:
+            host = ""
+
+    kept: List[Dict[str, Any]] = []
+    current_form: Optional[Dict[str, Any]] = None
+    wanted = f"form: {host}" if host else ""
+    for source in sources:
+        if str(source.get("kind") or "").lower() == "form":
+            if wanted and str(source.get("file") or "") == wanted:
+                current_form = dict(source)
+            continue
+        kept.append(source)
+
+    if current_form is not None:
+        kept.append(current_form)
+
+    if kept != sources:
+        save_profile(profile, sources=kept)
+    return kept
+
+
 def merge_upload(existing: Dict[str, str], incoming: Dict[str, str]) -> Dict[str, str]:
     """Merge a new document's fields into the vault.
 
@@ -296,6 +325,9 @@ LEARN_HINTS = (
 )
 
 _LEARN_SEEN: Dict[str, Dict[str, str]] = {}
+
+# Upper bound on iframes inspected per page (see scan_page).
+MAX_SCAN_FRAMES = 20
 
 # Words that mean the box is not personal data, even if it contains "name".
 LEARN_EXCLUDE = (
@@ -539,8 +571,17 @@ def pick_option(options: List[str], value: str) -> Optional[str]:
 COLLECT_FIELDS_JS = r"""
 () => {
     const visible = (el) => {
+        if (!(el instanceof HTMLElement)) return false;
+        if (typeof el.checkVisibility === 'function') {
+            try {
+                if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+                    return false;
+                }
+            } catch (err) { /* older Chromium */ }
+        }
         const style = window.getComputedStyle(el);
         if (style.visibility === 'hidden' || style.display === 'none') return false;
+        if (Number(style.opacity || '1') < 0.05) return false;
         const rect = el.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0;
     };
@@ -555,9 +596,35 @@ COLLECT_FIELDS_JS = r"""
         const text = cleanLabel(node.innerText);
         return text.length > 0 && text.length <= 120 ? text : '';
     };
+    // Text sitting directly before the control ("Email", "Current Location").
+    // Tailwind/Bootstrap job forms rarely use <label for>, they put the caption
+    // in a plain <div> above the input, so this is the common case, not a hack.
+    const nearbyText = (el) => {
+        const usable = (node) => {
+            if (!node || !(node instanceof HTMLElement)) return '';
+            if (node.querySelector('input, select, textarea, button')) return '';
+            return shortText(node);
+        };
+        let node = el.previousElementSibling;
+        for (let hops = 0; node && hops < 3; hops += 1, node = node.previousElementSibling) {
+            const text = usable(node);
+            if (text) return text;
+        }
+        const parent = el.parentElement;
+        if (parent) {
+            for (const child of Array.from(parent.children)) {
+                if (child === el || child.contains(el)) continue;
+                const text = usable(child);
+                if (text) return text;
+            }
+        }
+        return '';
+    };
     const labelFor = (el) => {
         if (el.id) {
-            const explicit = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+            const explicit = el.ownerDocument.querySelector(
+                `label[for="${CSS.escape(el.id)}"]`
+            );
             const text = shortText(explicit);
             if (text) return text;
         }
@@ -570,7 +637,7 @@ COLLECT_FIELDS_JS = r"""
             const text = cleanLabel(
                 labelledBy.split(/\s+/)
                     .map((id) => {
-                        const node = document.getElementById(id);
+                        const node = el.ownerDocument.getElementById(id);
                         return node ? node.innerText : '';
                     })
                     .join(' ')
@@ -581,6 +648,9 @@ COLLECT_FIELDS_JS = r"""
         const wrapping = el.closest('label');
         const wrappedText = shortText(wrapping);
         if (wrappedText) return wrappedText;
+
+        const sibling = nearbyText(el);
+        if (sibling) return sibling;
 
         // Google Forms, Microsoft Forms, Typeform and most custom layouts do not
         // use <label>: the question text sits in a heading a few levels above the
@@ -609,39 +679,133 @@ COLLECT_FIELDS_JS = r"""
         }
         return '';
     };
+
+    // Every root worth scanning: the document plus any open shadow root, since
+    // web-component forms (and some widget libraries) hide their inputs there.
+    const roots = [];
+    const addRoots = (root, depth) => {
+        roots.push(root);
+        if (depth > 8) return;
+        let nodes = [];
+        try {
+            nodes = root.querySelectorAll('*');
+        } catch (err) {
+            return;
+        }
+        for (const node of nodes) {
+            if (node.shadowRoot) addRoots(node.shadowRoot, depth + 1);
+        }
+    };
+    addRoots(document, 0);
+
+    const seen = new Set();
     const out = [];
     let idx = 0;
-    for (const el of document.querySelectorAll('input, select, textarea')) {
-        const tag = el.tagName.toLowerCase();
-        const type = (el.getAttribute('type') || (tag === 'select' ? 'select' : 'text')).toLowerCase();
-        if (el.disabled || el.readOnly) continue;
-        if (!visible(el)) continue;
-        if (tag === 'input' && ['hidden','password','submit','button','reset','file','checkbox','radio','image','range','color','search'].includes(type)) continue;
-        el.setAttribute('data-browzy-field', String(idx));
-        out.push({
-            idx: idx++,
-            tag: tag,
-            type: type,
-            id: el.id || '',
-            name: el.getAttribute('name') || '',
-            placeholder: el.getAttribute('placeholder') || '',
-            ariaLabel: el.getAttribute('aria-label') || '',
-            autocomplete: el.getAttribute('autocomplete') || '',
-            label: (labelFor(el) || '').replace(/\s+/g, ' ').trim().slice(0, 120),
-            value: ('value' in el ? el.value : '') || '',
-            options: tag === 'select'
-                ? Array.from(el.options).map((o) => ({ text: o.text.trim(), value: o.value })).slice(0, 60)
-                : [],
-        });
+    const SELECTOR = 'input, select, textarea, [contenteditable="true"], ' +
+        '[contenteditable=""], [role="textbox"]:not(input):not(textarea)';
+    for (const root of roots) {
+        for (const el of root.querySelectorAll(SELECTOR)) {
+            if (seen.has(el)) continue;
+            seen.add(el);
+            const tagName = el.tagName.toLowerCase();
+            const editable = el.isContentEditable && !['input', 'select', 'textarea'].includes(tagName);
+            const tag = editable ? 'contenteditable' : tagName;
+            const type = (el.getAttribute('type') || (tag === 'select' ? 'select' : 'text')).toLowerCase();
+            if (el.disabled || el.readOnly) continue;
+            if (!visible(el)) continue;
+            if (tag === 'input' && ['hidden','password','submit','button','reset','file','checkbox','radio','image','range','color','search'].includes(type)) continue;
+            // Rich-text editors are only useful when they are empty; a caption
+            // that merely happens to be editable must not be rewritten.
+            if (editable && (el.innerText || '').trim()) continue;
+            el.setAttribute('data-browzy-field', String(idx));
+            out.push({
+                idx: idx++,
+                tag: tag,
+                type: type,
+                id: el.id || '',
+                name: el.getAttribute('name') || '',
+                placeholder: el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || '',
+                ariaLabel: el.getAttribute('aria-label') || '',
+                autocomplete: el.getAttribute('autocomplete') || '',
+                label: (labelFor(el) || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+                value: editable
+                    ? (el.innerText || '')
+                    : (('value' in el ? el.value : '') || ''),
+                options: tag === 'select'
+                    ? Array.from(el.options).map((o) => ({ text: o.text.trim(), value: o.value })).slice(0, 60)
+                    : [],
+            });
+        }
     }
     return out;
 }
 """
 
 
+
+def _frame_for(page, field: Dict[str, Any]):
+    """Resolve the frame a collected field lives in (top document by default)."""
+    index = field.get("frame")
+    if index is None:
+        return page
+    try:
+        frames = list(page.frames)
+    except Exception:
+        return page
+    if isinstance(index, int) and 0 <= index < len(frames):
+        return frames[index]
+    return page
+
+
+async def scan_page(page) -> Dict[str, Any]:
+    """Collect fields from the page **and every frame / shadow root** in it.
+
+    Real sites are not one document: job applications, signup widgets and
+    checkout embeds live in iframes (often cross-origin), and web components keep
+    their inputs in shadow roots. Scanning only the top document was why a page
+    full of visible fields reported "No form found".
+    """
+    try:
+        frames = [frame for frame in page.frames if not frame.is_detached()]
+    except Exception:
+        frames = []
+    if not frames:
+        frames = [page]
+    # Ad-heavy pages can carry dozens of frames; the real form is virtually
+    # always within the first few. Cap the scan so the 4 s poll stays cheap.
+    if len(frames) > MAX_SCAN_FRAMES:
+        frames = frames[:MAX_SCAN_FRAMES]
+
+    fields: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    for index, frame in enumerate(frames):
+        try:
+            found = await frame.evaluate(COLLECT_FIELDS_JS) or []
+        except Exception as exc:
+            message = str(exc).strip().splitlines()[0][:160] if str(exc).strip() else "unknown error"
+            # About:blank, detached and just-navigated frames are normal.
+            low = message.lower()
+            if "detached" not in low and "execution context" not in low:
+                errors.append(f"frame {index}: {message}")
+            continue
+        for field in found:
+            field["frame"] = index
+            field["frame_url"] = getattr(frame, "url", "") or ""
+            fields.append(field)
+
+    if errors:
+        print(f"[Forms] skipped frame(s): {'; '.join(errors[:3])}", flush=True)
+    return {
+        "fields": fields,
+        "frames": len(frames),
+        "errors": errors,
+        "url": getattr(page, "url", "") or "",
+    }
+
+
 async def collect_fields(page) -> List[Dict[str, Any]]:
     try:
-        return await page.evaluate(COLLECT_FIELDS_JS) or []
+        return (await scan_page(page)).get("fields") or []
     except Exception as exc:
         print(f"[Forms] Could not inspect fields: {exc}", flush=True)
         return []
@@ -649,7 +813,8 @@ async def collect_fields(page) -> List[Dict[str, Any]]:
 
 async def _apply_value(page, field: Dict[str, Any], value: str) -> bool:
     selector = f'[data-browzy-field="{field["idx"]}"]'
-    locator = page.locator(selector).first
+    frame = _frame_for(page, field)
+    locator = frame.locator(selector).first
     try:
         if field.get("tag") == "select":
             options = [opt.get("text", "") for opt in field.get("options") or []]
@@ -657,6 +822,37 @@ async def _apply_value(page, field: Dict[str, Any], value: str) -> bool:
             if not choice:
                 return False
             await locator.select_option(label=choice, timeout=4000)
+            return True
+
+        if field.get("tag") == "contenteditable":
+            await locator.scroll_into_view_if_needed(timeout=2500)
+            await locator.click(timeout=4000)
+            await locator.evaluate(
+                """(el, v) => {
+                    el.innerText = v;
+                    el.dispatchEvent(new InputEvent('beforeinput', {
+                        bubbles: true,
+                        inputType: 'insertText',
+                        data: v
+                    }));
+                    el.dispatchEvent(new InputEvent('input', {
+                        bubbles: true,
+                        inputType: 'insertText',
+                        data: v
+                    }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                }""",
+                str(value),
+            )
+            actual = await locator.evaluate(
+                "(el) => (el.innerText || el.textContent || '')"
+            )
+            if str(actual).strip() != str(value).strip():
+                print(
+                    f"[Forms] contenteditable mismatch on {field.get('label')}: {actual!r}",
+                    flush=True,
+                )
+                return False
             return True
 
         await locator.scroll_into_view_if_needed(timeout=2500)
@@ -693,7 +889,8 @@ async def autofill(
     """Match the page's visible fields against the profile and fill them."""
     profile = profile or load_profile()
     available = [k for k, v in profile.items() if str(v or "").strip()]
-    fields = await collect_fields(page)
+    scan = await scan_page(page)
+    fields = scan.get("fields") or []
 
     filled: List[Dict[str, Any]] = []
     unmatched: List[Dict[str, Any]] = []
@@ -768,6 +965,7 @@ async def autofill(
     return {
         "ok": True,
         "total": len(fields),
+        "frames": int(scan.get("frames") or 1),
         "filled": len(filled),
         "fields": filled,
         "skipped": already,
