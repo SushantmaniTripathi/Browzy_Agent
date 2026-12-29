@@ -120,6 +120,8 @@ def test_detect_language_labels():
     assert detect_language("youtube pe lofi chalao") == "hi-IN+en-IN"
     assert detect_language("\u092e\u093e\u091d\u093e \u092b\u0949\u0930\u094d\u092e \u092d\u0930\u093e\u092f\u091a\u093e \u0906\u0939\u0947") == "mr-IN"
     assert detect_language("\u092f\u0942\u091f\u094d\u092f\u0942\u092c \u092a\u0930 \u0935\u0940\u0921\u093f\u092f\u094b \u091a\u0932\u093e\u0913") == "hi-IN"
+    assert detect_language("\u092f\u0942\u091f\u094d\u092f\u0942\u092c \u092a\u0930 lofi \u091a\u0932\u093e\u0913") == "hi-IN+en-IN"
+    assert detect_language("\u092e\u093e\u091d\u093e \u092b\u0949\u0930\u094d\u092e bhar") == "mr-IN+en-IN"
 
 
 def test_language_label_formatting():

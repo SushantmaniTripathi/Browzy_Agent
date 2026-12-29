@@ -333,7 +333,9 @@ def detect_language(text: str) -> str:
     if hinglish and not tags:
         tags.append("hi-IN")
 
-    if latin and (not devanagari or hinglish or not tags):
+    # Any Latin-script content alongside Devanagari (or Hinglish) is code-mixed
+    # speech, so report English too instead of hiding it behind a single label.
+    if latin and "en-IN" not in tags:
         tags.append("en-IN")
     if not tags:
         tags.append("en-IN")
