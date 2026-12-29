@@ -743,18 +743,37 @@ class ResilientAgent:
                 # first cycle exhausted MAX_LLM_CALLS and the agent could never
                 # reach the "start a new tab" escalation.
                 llm_calls = 0
-                await self.emit(
-                    "decision",
-                    "No progress. Stepping back one step and trying another path.",
-                )
-                # 1-step rollback: go back one page/window instead of refreshing
-                # the entire website from the start.
-                before_url = str(obs.get("url") or "")
-                went_back = await d.back()
-                if not went_back and checkpoint is not None and checkpoint.url != before_url:
-                    await d.goto(checkpoint.url)
-                if checkpoint is not None:
-                    searched = checkpoint.stage >= 2
+                if cycles >= MAX_CYCLES:
+                    # The current tab's history is the trap. Escalate to a clean
+                    # tab so the next attempt starts from a known-good page.
+                    await self.emit(
+                        "decision",
+                        "Starting over in a fresh tab; the current page keeps "
+                        "leading nowhere.",
+                    )
+                    await d.new_tab()
+                    checkpoint = None
+                    best_stage = 0
+                    searched = False
+                else:
+                    if checkpoint is not None and checkpoint.url:
+                        notice = (
+                            "No progress. Rolling back to the last good page and "
+                            "trying another path."
+                        )
+                    else:
+                        notice = (
+                            "No progress. Stepping back one step and trying another path."
+                        )
+                    await self.emit("decision", notice)
+                    # 1-step rollback: go back one page/window instead of refreshing
+                    # the entire website from the start.
+                    before_url = str(obs.get("url") or "")
+                    went_back = await d.back()
+                    if not went_back and checkpoint is not None and checkpoint.url != before_url:
+                        await d.goto(checkpoint.url)
+                    if checkpoint is not None:
+                        searched = checkpoint.stage >= 2
                 bad_in_row = 0
                 location_phase = 0
                 obs = await d.observe()
