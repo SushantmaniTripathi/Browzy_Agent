@@ -28,6 +28,11 @@
   --color-accent-hover: #f2ff71;
   --color-accent-fg: #12140a;
   --color-accent-soft: rgba(227, 242, 77, 0.14);
+  /* Text, icons and borders use the ink token so a light surface can swap in a
+     darker lime without touching every filled accent (avatars, send button). */
+  --color-accent-ink: #e3f24d;
+  --color-accent-line: rgba(227, 242, 77, 0.4);
+  --color-accent-wash: rgba(227, 242, 77, 0.13);
 
   --color-danger: #ff6b6b;
   --color-danger-hover: #ff8a8a;
@@ -104,9 +109,17 @@
   --color-border: rgba(20, 20, 24, 0.12);
   --color-border-light: rgba(20, 20, 24, 0.07);
   --color-border-strong: rgba(20, 20, 24, 0.24);
-  --color-accent: #d8e83c;
-  --color-accent-hover: #e6f564;
-  --color-accent-soft: rgba(216, 232, 60, 0.28);
+  --color-accent: #cfdf2d;
+  --color-accent-hover: #c2d31c;
+  --color-accent-fg: #14170a;
+  /* Deep olive-lime: 6.5:1 on the daylight surface, so labels, links and
+     outlines stay readable instead of glowing pale yellow on white. */
+  --color-accent-ink: #55610a;
+  --color-accent-line: rgba(85, 97, 10, 0.45);
+  --color-accent-soft: rgba(133, 152, 0, 0.16);
+  --color-accent-wash: rgba(133, 152, 0, 0.15);
+  --color-info: #55610a;
+  --color-info-hover: #46520a;
   --color-connected: #1f8f52;
   --color-disconnected: #c93b3b;
   --color-connecting: #a38f00;
@@ -167,7 +180,7 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-accent-ink);
   outline-offset: 2px;
 }
 
@@ -282,9 +295,9 @@ body {
 }
 
 .badge-info {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   background: var(--color-accent-soft);
-  border-color: rgba(227, 242, 77, 0.3);
+  border-color: var(--color-accent-line);
 }
 .badge-success {
   color: var(--color-success);
@@ -292,9 +305,9 @@ body {
   border-color: rgba(126, 224, 168, 0.3);
 }
 .badge-warning {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   background: var(--color-accent-soft);
-  border-color: rgba(227, 242, 77, 0.3);
+  border-color: var(--color-accent-line);
 }
 .badge-danger {
   color: var(--color-danger);
@@ -323,7 +336,7 @@ body {
 
 .input:focus {
   outline: none;
-  border-color: rgba(227, 242, 77, 0.55);
+  border-color: var(--color-accent-line);
   box-shadow: var(--glow-accent);
 }
 
@@ -402,19 +415,19 @@ kbd {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-accent-ink);
   box-shadow: 0 0 14px rgba(227, 242, 77, 0.8);
 }
 
 .panel-tag {
   font-size: 9.5px;
   font-weight: 700;
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   text-transform: uppercase;
   letter-spacing: 0.14em;
   padding: 3px 7px;
   background: var(--color-accent-soft);
-  border: 1px solid rgba(227, 242, 77, 0.28);
+  border: 1px solid var(--color-accent-line);
   border-radius: var(--radius-pill);
 }
 
@@ -487,7 +500,7 @@ kbd {
 
 .tab-btn.active {
   color: var(--color-fg);
-  border-bottom-color: var(--color-accent);
+  border-bottom-color: var(--color-accent-ink);
 }
 
 /* Keep the focus ring inside the tab instead of a floating box around
@@ -549,7 +562,7 @@ kbd {
 
 .connection-status.connecting .status-dot,
 .connection-status.busy .status-dot {
-  background: var(--color-accent);
+  background: var(--color-accent-ink);
   animation: pulse 1.1s ease-in-out infinite;
 }
 
@@ -576,7 +589,7 @@ kbd {
 }
 
 .connection-status.busy .status-text {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 /* ==========================================================================
@@ -641,7 +654,7 @@ kbd {
 .message.system .message-avatar {
   background: transparent;
   border: 1px solid var(--color-border);
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   box-shadow: none;
 }
 
@@ -664,8 +677,8 @@ kbd {
 }
 
 .message.user .message-content {
-  background: rgba(227, 242, 77, 0.13);
-  border-color: rgba(227, 242, 77, 0.28);
+  background: var(--color-accent-wash);
+  border-color: var(--color-accent-line);
   border-radius: var(--radius-lg);
   border-top-right-radius: 6px;
   text-align: left;
@@ -694,8 +707,84 @@ kbd {
   padding: 8px 12px;
 }
 
+.action-line {
+  /* Plan/step lines must stay readable on both themes, never accent-yellow. */
+  color: var(--color-fg-muted);
+}
+
 .action-line + .action-line {
   margin-top: 3px;
+}
+
+/* A short visible pause before each browser interaction. It is deliberately
+   subtle: the transcript records the completed step once the action begins. */
+.action-thinking {
+  color: var(--color-accent-ink);
+  font-style: italic;
+  animation: action-thinking-pulse 1s ease-in-out infinite;
+}
+
+.action-complete::before {
+  content: '✓ ';
+  color: var(--color-connected);
+}
+
+/* Persistent "why" line: retries, alternate routes, typo repair. */
+.action-decision {
+  color: var(--color-fg-muted);
+  font-style: italic;
+  opacity: 0.9;
+}
+
+.action-decision::before {
+  content: '› ';
+  color: var(--color-accent-ink);
+  font-style: normal;
+}
+
+/* One-click answers to a clarification ("One way" / "Round trip"). */
+.choice-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.choice-chip {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 6px 12px;
+  color: var(--color-fg);
+  background: var(--color-surface-strong);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: color var(--transition-fast), background var(--transition-fast),
+    border-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.choice-chip:hover:not(:disabled) {
+  color: var(--color-accent-fg);
+  background: var(--color-accent);
+  border-color: transparent;
+  transform: translateY(-1px);
+}
+
+.choice-chip:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
+}
+
+.choice-chips.is-used .choice-chip,
+.choice-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+  transform: none;
+}
+
+@keyframes action-thinking-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
 }
 
 .message-bubble {
@@ -710,7 +799,7 @@ kbd {
 
 .message-bubble a,
 .document-link {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   text-decoration: underline;
   overflow-wrap: anywhere;
 }
@@ -724,7 +813,7 @@ kbd {
 .message-bubble[data-streaming="true"]::after {
   content: "▍";
   margin-left: 1px;
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   animation: caret 1s steps(2) infinite;
 }
 
@@ -789,8 +878,44 @@ kbd {
   flex-shrink: 0;
 }
 
+.stop-task-btn {
+  width: 100%;
+  margin-top: 7px;
+  color: var(--color-danger);
+  border-color: color-mix(in srgb, var(--color-danger) 45%, var(--color-border));
+}
+
 [data-theme="light"] .chat-input-area {
   background: linear-gradient(to top, rgba(244, 243, 236, 0.96), rgba(244, 243, 236, 0));
+}
+
+/* Soft daylight refinements: accent details stay crisp without glare. */
+[data-theme="light"] .panel-title::before {
+  box-shadow: none;
+}
+
+[data-theme="light"] .browzy-panel {
+  background-image:
+    radial-gradient(120% 55% at 100% 0%, rgba(102, 84, 236, 0.08), transparent 62%),
+    radial-gradient(90% 45% at 0% 0%, rgba(133, 152, 0, 0.12), transparent 60%),
+    radial-gradient(80% 60% at 50% 120%, rgba(38, 74, 190, 0.07), transparent 65%);
+}
+
+[data-theme="light"] .message.assistant .message-content {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+[data-theme="light"] .btn-primary,
+[data-theme="light"] .send-btn {
+  box-shadow: 0 3px 12px rgba(85, 97, 10, 0.18);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(20, 20, 24, 0.18);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(20, 20, 24, 0.3);
 }
 
 .input-wrapper {
@@ -807,7 +932,7 @@ kbd {
 }
 
 .input-wrapper:focus-within {
-  border-color: rgba(227, 242, 77, 0.45);
+  border-color: var(--color-accent-line);
   box-shadow: var(--glow-accent), var(--shadow-md);
 }
 
@@ -961,7 +1086,7 @@ kbd {
 }
 
 .voice-status.listening {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 .voice-status.listening::before {
@@ -1052,7 +1177,7 @@ kbd {
 }
 
 #new-chat {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   font-size: 16px;
 }
 
@@ -1154,7 +1279,7 @@ kbd {
 
 .history-item.task .history-item-icon {
   background: var(--color-surface-strong);
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   border: 1px solid var(--color-border);
 }
 
@@ -1254,8 +1379,8 @@ kbd {
 }
 
 .history-load-more:hover {
-  color: var(--color-accent);
-  border-color: rgba(227, 242, 77, 0.5);
+  color: var(--color-accent-ink);
+  border-color: var(--color-accent-line);
 }
 
 /* ==========================================================================
@@ -1303,7 +1428,7 @@ kbd {
 .vault-dropzone:hover,
 .vault-dropzone:focus-visible,
 .vault-dropzone.dragging {
-  border-color: var(--color-accent);
+  border-color: var(--color-accent-ink);
   background: var(--color-accent-soft);
   outline: none;
 }
@@ -1316,9 +1441,9 @@ kbd {
   justify-content: center;
   font-size: 18px;
   border-radius: 50%;
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   background: var(--color-accent-soft);
-  border: 1px solid rgba(227, 242, 77, 0.3);
+  border: 1px solid var(--color-accent-line);
 }
 
 .vault-drop-title {
@@ -1342,7 +1467,7 @@ kbd {
 }
 
 .vault-status.busy {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 .vault-status.ok {
@@ -1380,6 +1505,23 @@ kbd {
   white-space: nowrap;
 }
 
+.vault-source-remove {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: var(--color-fg-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.vault-source-remove:hover,
+.vault-source-remove:focus-visible {
+  color: var(--color-danger);
+  background: var(--color-bg-hover);
+}
+
 .btn-block {
   width: 100%;
 }
@@ -1394,6 +1536,17 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.manual-field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.manual-field-row .input {
+  min-width: 0;
 }
 
 .vault-group-title {
@@ -1470,7 +1623,7 @@ kbd {
 
 .vault-field input:focus {
   outline: none;
-  border-color: var(--color-accent);
+  border-color: var(--color-accent-ink);
   box-shadow: 0 0 0 2px var(--color-accent-soft);
 }
 
@@ -1511,7 +1664,7 @@ kbd {
 
 .resize-handle:hover .resize-grip,
 .resize-handle.dragging .resize-grip {
-  background: var(--color-accent);
+  background: var(--color-accent-ink);
 }
 
 .resize-overlay {

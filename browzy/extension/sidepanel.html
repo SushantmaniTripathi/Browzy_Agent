@@ -108,6 +108,9 @@
                         </button>
                         <button id="send-btn" class="btn btn-primary" aria-label="Send message">⏎</button>
                     </div>
+                    <button id="stop-task-btn" class="btn btn-ghost stop-task-btn" type="button" hidden>
+                        Stop current task
+                    </button>
                     <div id="voice-status" class="voice-status" role="status" aria-live="polite" hidden></div>
                     <div class="input-hints">
                         <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for new line
@@ -160,6 +163,11 @@
                         </header>
                         <div id="vault-fields" class="vault-fields">
                             <div class="vault-empty">No data yet — upload a document above.</div>
+                        </div>
+                        <div class="manual-field-row">
+                            <select id="manual-field-key" class="input" aria-label="Profile field"></select>
+                            <input id="manual-field-value" class="input" type="text" placeholder="Add a value" aria-label="Profile value">
+                            <button id="add-profile-field" class="btn btn-ghost btn-sm" type="button">Add</button>
                         </div>
                     </section>
                 </div>
