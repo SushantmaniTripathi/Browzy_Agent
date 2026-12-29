@@ -113,9 +113,18 @@ class PlaywrightDriver:
             data = await page.evaluate(OBSERVE_JS)
         except Exception as exc:  # navigation in flight, page closed, ...
             return {"ok": False, "error": str(exc)[:200]}
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "Page observation returned an unexpected result."}
+        raw_elements = data.get("elements")
+        elements = raw_elements if isinstance(raw_elements, list) else []
+        elements = [item for item in elements if isinstance(item, dict)]
+        data["elements"] = elements
         sig = "|".join(
             [str(data.get("url")), str(data.get("title"))]
-            + [f"{e['role']}:{e['name']}" for e in (data.get("elements") or [])[:60]]
+            + [
+                f"{item.get('role', '')}:{item.get('name', '')}"
+                for item in elements[:60]
+            ]
             + [str(data.get("text") or "")[:300]]
         )
         data["fp"] = hashlib.sha1(sig.encode("utf-8")).hexdigest()[:16]

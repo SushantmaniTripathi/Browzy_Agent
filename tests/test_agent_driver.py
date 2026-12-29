@@ -202,6 +202,50 @@ def test_observe_fingerprint_uses_first_sixty_elements_and_short_text():
     assert result["fp"] == hashlib.sha1(expected_sig.encode("utf-8")).hexdigest()[:16]
 
 
+def test_observe_rejects_non_dict_and_sanitizes_malformed_payloads():
+    for payload in (None, [], "text", 42):
+        page = FakePage()
+        page.observe_payload = payload
+        driver, _ = make_driver(page)
+        result = asyncio.run(driver.observe())
+        assert result["ok"] is False
+        assert "unexpected result" in result["error"]
+
+    page = FakePage()
+    page.observe_payload = {
+        "url": "https://example.com",
+        "title": "Example",
+        "text": "hello",
+        "elements": "not-a-list",
+    }
+    driver, _ = make_driver(page)
+    result = asyncio.run(driver.observe())
+    assert result["ok"] is True
+    assert result["elements"] == []
+    assert result["fp"] == hashlib.sha1(
+        "https://example.com|Example|hello".encode("utf-8")
+    ).hexdigest()[:16]
+
+    page = FakePage()
+    page.observe_payload = {
+        "url": "https://example.com",
+        "title": "",
+        "text": "",
+        "elements": [
+            {"role": "button", "name": "Run"},
+            "bad",
+            {"name": "nameless"},
+            {"role": "link"},
+        ],
+    }
+    driver, _ = make_driver(page)
+    result = asyncio.run(driver.observe())
+    assert result["ok"] is True
+    assert len(result["elements"]) == 3
+    expected_sig = "https://example.com||button:Run|:nameless|link:|"
+    assert result["fp"] == hashlib.sha1(expected_sig.encode("utf-8")).hexdigest()[:16]
+
+
 def test_fingerprint_hashes_script_output_and_handles_failures():
     page = FakePage()
     page.fp_values = ["state-a"]
