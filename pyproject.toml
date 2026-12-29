@@ -1,0 +1,17 @@
+# Tooling configuration for Browzy.
+# Runtime dependencies stay in browzy/backend/requirements.txt; this file
+# only configures the test runner and the optional linter.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["venv", "evals/fixtures.py", "browzy/extension"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E501"]
