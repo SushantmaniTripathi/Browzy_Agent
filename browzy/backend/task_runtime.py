@@ -43,6 +43,7 @@ class BrowserTaskRuntime:
     def __init__(self) -> None:
         self.lock = asyncio.Lock()
         self.active: Optional[BrowserTask] = None
+        self._operation_task: Optional[asyncio.Task] = None
 
     async def run(
         self,
@@ -60,7 +61,10 @@ class BrowserTaskRuntime:
             task.current_step = 1
             await self._notify(task, on_state)
             try:
-                result = await operation()
+                # Keep the browser operation in its own task so the side panel
+                # can stop it immediately while this coroutine is waiting.
+                self._operation_task = asyncio.create_task(operation())
+                result = await self._operation_task
                 task.state = "done"
                 task.result = str(result)[:2000]
                 return result
@@ -72,8 +76,19 @@ class BrowserTaskRuntime:
                 task.error = str(exc)[:1000]
                 raise
             finally:
+                self._operation_task = None
                 await self._notify(task, on_state)
                 self.active = None
+
+    async def stop_active(self) -> Optional[BrowserTask]:
+        """Cancel the current browser operation without closing the browser."""
+        task = self.active
+        operation = self._operation_task
+        if task is None or operation is None or operation.done():
+            return None
+        task.state = "stopped"
+        operation.cancel()
+        return task
 
     @staticmethod
     async def _notify(task: BrowserTask, callback: Optional[StateCallback]) -> None:
