@@ -93,6 +93,14 @@ def test_clean_drops_known_whisper_hallucinations():
     assert voice._clean("open youtube and play lofi") == "open youtube and play lofi"
 
 
+def test_clean_strips_noise_markers_and_repeated_hallucinations():
+    assert voice._clean("[Music]") == ""
+    assert voice._clean("(music) play lofi [Applause]") == "play lofi"
+    assert voice._clean("Thank you. Thank you.") == ""
+    assert voice._clean("thanks for watching! please subscribe.") == ""
+    assert voice._clean("thank you, play lofi") == "thank you, play lofi"
+
+
 def test_normalize_language_maps_aliases_and_auto():
     assert voice._normalize_language(None) is None
     assert voice._normalize_language("") is None

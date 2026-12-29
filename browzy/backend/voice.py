@@ -260,12 +260,35 @@ def provider_status() -> Dict[str, Any]:
     return status
 
 
+_NOISE_MARKER_RE = re.compile(
+    r"[\[(]\s*(?:music|applause|silence|laughter|cheering|inaudible|"
+    r"blank_audio|noise|background noise|coughing|sighing)\s*[\])]",
+    re.IGNORECASE,
+)
+_HALLUCINATION_PUNCTUATION = " .!?,;:\"'\u201c\u201d\u2018\u2019-\u2013\u2014"
+
+
+def _is_hallucination(text: str) -> bool:
+    normalized = text.lower().strip(_HALLUCINATION_PUNCTUATION)
+    if not normalized or normalized in _HALLUCINATIONS:
+        return True
+    # Whisper often loops the same filler phrase for silence ("Thank you.
+    # Thank you."). Treat a transcript made only of known filler as noise.
+    parts = [
+        part.strip(_HALLUCINATION_PUNCTUATION)
+        for part in re.split(r"[.!?]+", text.lower())
+    ]
+    parts = [part for part in parts if part]
+    return bool(parts) and all(part in _HALLUCINATIONS for part in parts)
+
+
 def _clean(text: str) -> str:
-    text = (text or "").replace("\u200b", "").replace("\ufeff", "")
+    text = _NOISE_MARKER_RE.sub(" ", text or "")
+    text = text.replace("\u200b", "").replace("\ufeff", "").replace("\u266a", "")
     text = text.replace("\r", " ").replace("\n", " ")
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"^[\-\u2013\u2014,;:]+", "", text).strip()
-    if text.lower().strip(" .!?") in _HALLUCINATIONS:
+    if _is_hallucination(text):
         return ""
     if not re.search(r"[A-Za-z\u0900-\u097F0-9]", text):
         return ""
