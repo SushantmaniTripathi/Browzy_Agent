@@ -12,6 +12,7 @@ _OBSERVE_JS = r"""
   const cut = (s, n) => norm(s).slice(0, n);
   const items = [];
   const seen = new Set();
+  let bzIdx = 0;
   for (const el of document.querySelectorAll(sel)) {
     const rect = el.getBoundingClientRect();
     const style = getComputedStyle(el);
@@ -32,7 +33,9 @@ _OBSERVE_JS = r"""
     const key = role + '|' + name;
     if (seen.has(key)) continue;
     seen.add(key);
-    items.push({role, name, tag, type, id: el.id || ''});
+    const bzId = 'bz-' + (bzIdx++);
+    el.setAttribute('data-bz-id', bzId);
+    items.push({role, name, tag, type, id: bzId});
   }
   const text = cut(document.body ? document.body.innerText : '', 4000);
   const video = document.querySelector('video');
