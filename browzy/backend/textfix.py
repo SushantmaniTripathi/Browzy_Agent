@@ -54,6 +54,8 @@ TRAVEL = {
     "trip", "travel", "airport", "morning", "afternoon", "evening",
     "tomorrow", "today", "passenger", "passengers", "return", "departure",
     "oneway", "roundtrip",
+    # Itinerary details people routinely misspell in a booking request.
+    "depart", "arrival", "itinerary", "airfare", "layover", "nonstop",
 }
 
 POLITE_PREFIXES = {

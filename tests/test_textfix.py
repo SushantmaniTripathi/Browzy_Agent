@@ -76,6 +76,19 @@ def test_sentence_case_and_all_caps_are_preserved():
     assert fixed == "Open Youtube"
 
 
+def test_departure_arrival_and_itinerary_typos_are_repaired():
+    fixed, notes = normalize_typos(
+        "flgiht from dehli to mumbai with depature and itinerrary on 24 novembar"
+    )
+    assert "departure" in fixed
+    assert "itinerary" in fixed
+    assert ("depature", "departure") in notes
+    assert ("itinerrary", "itinerary") in notes
+
+    fixed, _ = normalize_typos("cheapest airfar from delhi to mumbai next friday")
+    assert "airfare" in fixed
+
+
 def test_command_after_a_polite_prefix_is_repaired():
     assert normalize_typos("please opne yotube")[0] == "please open youtube"
     assert normalize_typos("pls opne yotube")[0] == "pls open youtube"
