@@ -60,6 +60,17 @@ DISPLAY_NAMES = {
     "oneplus": "OnePlus India",
     "mi": "Mi India",
     "realme": "realme India",
+    "linkedin": "LinkedIn",
+    "naukri": "Naukri",
+    "indeed": "Indeed",
+    "glassdoor": "Glassdoor",
+    "instagram": "Instagram",
+    "netflix": "Netflix",
+    "zepto": "Zepto",
+    "zomato": "Zomato",
+    "swiggy": "Swiggy",
+    "blinkit": "Blinkit",
+    "stackoverflow": "Stack Overflow",
 }
 
 
@@ -125,7 +136,12 @@ def _plan_label(plan: Dict[str, Any]) -> str:
             if return_date:
                 when += f"; return {return_date}"
             sort = "; sort by cheapest" if plan.get("sort") == "cheapest" else ""
-            return f"Plan: search {site} flights {route}{when}{sort} → inspect booking options"
+            trip = "round-trip" if plan.get("trip_type") == "round_trip" else "one-way"
+            time_of_day = str(plan.get("time_preference") or "").strip()
+            when_part = f"{when}; {trip}"
+            if time_of_day:
+                when_part += f" {time_of_day}"
+            return f"Plan: search {site} flights {route}{when_part}{sort} → inspect booking options"
         if query:
             return f"Plan: open {site} for \u201c{query}\u201d \u2192 read live options"
         return f"Plan: open {site} \u2192 read live options"
@@ -135,8 +151,15 @@ def _plan_label(plan: Dict[str, Any]) -> str:
         return f"Plan: open {site} \u2192 search \u201c{query}\u201d \u2192 play the best match"
     if action == "search":
         if query:
-            return f"Plan: search \u201c{query}\u201d on {site}"
+            label = f"Plan: search \u201c{query}\u201d on {site}"
+            followup = (plan.get("followup") or "").strip()
+            if followup:
+                label += f" \u2192 then {followup}"
+            return label
         return f"Plan: open {site}"
+    followup = (plan.get("followup") or "").strip()
+    if followup:
+        return f"Plan: open {site} \u2192 then {followup}"
     return f"Plan: open {site}"
 
 
@@ -146,6 +169,23 @@ def build_browser_graph(deps: Any):
     ``deps`` is a namespace of callables injected by the backend so this module
     stays free of imports from ``backend.py`` (which runs as ``__main__``).
     """
+
+    async def _run_followup(state: BrowzyState, followup: str) -> str:
+        """Run the second half of a compound request on the page now open."""
+        followup = (followup or "").strip()
+        if not followup:
+            return ""
+        try:
+            answer = await deps.agent(
+                state["ws"], state["session_id"], state.get("model"),
+                bool(state.get("thinking_model")),
+                followup,
+                plan=state.get("plan"),
+            )
+        except Exception as exc:
+            print(f"[Follow-up] {followup!r} failed: {exc}", flush=True)
+            return ""
+        return (answer or "").strip()
 
     async def think(state: BrowzyState) -> Dict[str, Any]:
         """THINKING: instruction -> deterministic route or {platform, query, action}."""
@@ -201,7 +241,12 @@ def build_browser_graph(deps: Any):
         # 2) Multi-step website tasks must be decided by the browser agent. A
         # deterministic search plan cannot safely infer which compose/reply
         # controls are present on a live site.
-        if deps.needs_agent(text):
+        # Exception: when the parser already found a concrete first step plus a
+        # follow-up ("search X and click the first link"), run that step and let
+        # the follow-up act on the real results instead of handing the whole
+        # request to the slower agent.
+        has_followup = bool(plan and (plan.get("followup") or "").strip())
+        if deps.needs_agent(text) and not has_followup:
             await deps.emit(
                 state["ws"], state["session_id"], "plan", {"mode": "agent"},
                 "Plan: inspect the page and complete the requested task",
@@ -293,8 +338,12 @@ def build_browser_graph(deps: Any):
 
         if action == "open":
             title = await page.title()
+            message = f"Opened {title or _display(platform)}.\n\n{page.url}"
+            extra = await _run_followup(state, plan.get("followup") or "")
+            if extra:
+                message += "\n\n" + extra
             return {
-                "message": f"Opened {title or _display(platform)}.\n\n{page.url}",
+                "message": message,
                 "title": title,
                 "url": page.url,
             }
@@ -318,6 +367,25 @@ def build_browser_graph(deps: Any):
         )
         await deps.goto(page, url)
         await deps.dismiss(page)
+
+        # An exact one-way or round-trip flight contract is handled by the
+        # specialised controller in ``run_browser_agent``. It performs its own
+        # short readiness checks and validates the route, dates and fare. Do not
+        # make it wait for generic ``networkidle`` / CAPTCHA polling first:
+        # Google Travel keeps background requests alive and that used to add
+        # 13–18s before the first useful browser action.
+        if (
+            platform == "google_flights"
+            and plan.get("origin")
+            and plan.get("destination")
+            and plan.get("travel_date")
+            and plan.get("trip_type") in ("one_way", "round_trip")
+        ):
+            answer = await deps.agent(
+                state["ws"], state["session_id"], state.get("model"),
+                bool(state.get("thinking_model")), plan=plan,
+            )
+            return {"message": answer, "url": page.url}
 
         # Stop cleanly when a travel site presents a CAPTCHA or automation
         # challenge. Passing a blocked interstitial to the local model wastes
@@ -371,6 +439,7 @@ def build_browser_graph(deps: Any):
             answer = await deps.agent(
                 state["ws"], state["session_id"], state.get("model"),
                 bool(state.get("thinking_model")),
+                plan=state.get("plan"),
             )
         except Exception as exc:
             print(f"[Travel] live reasoning failed: {exc}", flush=True)
@@ -424,31 +493,65 @@ def build_browser_graph(deps: Any):
             )
             await deps.goto(page, url)
             await deps.dismiss(page)
-            return {"results_url": page.url, "message": f"Here are results for \u201c{query}\u201d.\n\n{page.url}"}
+            message = f"Here are results for \u201c{query}\u201d.\n\n{page.url}"
+            extra = await _run_followup(state, plan.get("followup") or "")
+            if extra:
+                message += "\n\n" + extra
+            return {"results_url": page.url, "message": message}
 
-        # Any other site: use its own search field when it has one.
+        # Any other site: type into the site's own search box, on that site.
+        # A failed on-site search must never be replaced by a web search: the
+        # user named this site, so stay on it and reason over the live page.
+        await deps.focus(page)
         await deps.emit(
             state["ws"], state["session_id"], "search", {"query": query},
             f"Searching {_display(platform)} for \u201c{query}\u201d",
         )
-        try:
-            field = page.locator(
-                "input[type='search'], input[name='q'], input[type='text']"
-            ).first
-            await field.fill(query, timeout=5000)
-            await page.keyboard.press("Enter")
+        found = await deps.search_site(page, query)
+        if not found.get("ok"):
+            print(
+                f"[Search] {platform or 'site'}: "
+                f"{found.get('reason') or 'the search field did not respond'}",
+                flush=True,
+            )
             try:
-                await page.wait_for_load_state("domcontentloaded", timeout=8000)
-            except Exception:
-                # Single page applications may update without a navigation.
-                pass
-        except Exception:
-            url = "https://duckduckgo.com/?q=" + deps.quote(f"site:{platform} {query}")
-            await deps.goto(page, url)
-        return {
-            "results_url": page.url,
-            "message": f"Searched {_display(platform)} for \u201c{query}\u201d.\n\n{page.url}",
-        }
+                # No override: the agent picks up the original instruction from
+                # the session, with the requested site already open.
+                answer = await deps.agent(
+                    state["ws"], state["session_id"], state.get("model"),
+                    bool(state.get("thinking_model")),
+                    plan=state.get("plan"),
+                )
+            except Exception as exc:
+                print(f"[Search] page reasoning failed: {exc}", flush=True)
+                answer = ""
+            if not (answer or "").strip():
+                return {
+                    "results_url": page.url,
+                    "error": (
+                        f"I opened {_display(platform)} but couldn't use its "
+                        f"search box for \u201c{query}\u201d. The site is still "
+                        "open, so you can search manually or tell me which "
+                        "field to use.\n\n" + page.url
+                    ),
+                }
+            return {"results_url": page.url, "message": answer.strip()}
+
+        message = (
+            f"Searched {_display(platform)} for \u201c{query}\u201d.\n\n{page.url}"
+        )
+        print(
+            f"[Search] {platform}: on-site field submitted -> {page.url}",
+            flush=True,
+        )
+
+        # A compound request ("… search for coco cola and click buy") keeps its
+        # second half: run it on the results page that is now open.
+        extra = await _run_followup(state, plan.get("followup") or "")
+        if extra:
+            message += "\n\n" + extra
+
+        return {"results_url": page.url, "message": message}
 
     async def select(state: BrowzyState) -> Dict[str, Any]:
         """DOING: score the results and choose the best untried match."""
@@ -637,6 +740,7 @@ def build_browser_graph(deps: Any):
         answer = await deps.agent(
             state["ws"], state["session_id"], state.get("model"),
             bool(state.get("thinking_model")),
+            plan=state.get("plan"),
         )
         if not (answer or "").strip():
             raise RuntimeError("The model did not return a final answer.")
