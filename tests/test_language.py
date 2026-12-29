@@ -44,6 +44,28 @@ def test_hinglish_price_comparison():
     )
 
 
+def test_explicit_search_verb_wins_over_price_words_in_the_query():
+    assert (
+        normalize_command("google pe cost of living search karo")
+        == "search cost of living on google"
+    )
+    assert (
+        normalize_command("youtube pe rate my playlist chalao")
+        == "play rate my playlist on youtube"
+    )
+
+
+def test_price_question_without_a_verb_is_still_a_comparison():
+    assert (
+        normalize_command("flipkart pe iphone ka daam")
+        == "compare prices for iphone on flipkart"
+    )
+    assert (
+        normalize_command("flipkart pe iphone kitna ka hai")
+        == "compare prices for iphone on flipkart"
+    )
+
+
 def test_devanagari_fill_form():
     assert (
         normalize_command("\u092e\u093e\u091d\u093e \u092b\u0949\u0930\u094d\u092e \u092d\u0930\u093e\u092f\u091a\u093e \u0906\u0939\u0947")

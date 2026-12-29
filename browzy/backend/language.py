@@ -115,6 +115,11 @@ OPEN_RE = _compile(OPEN_WORDS)
 ACTION_ANY = _compile(
     FILL_FORM_WORDS + PRICE_WORDS + COMPARE_WORDS + PLAY_WORDS + SEARCH_WORDS + OPEN_WORDS
 )
+# Price words ("cost", "rate", "price") are ordinary query terms for search,
+# play and open requests, so only comparison requests strip them.
+NON_PRICE_ACTION_ANY = _compile(
+    FILL_FORM_WORDS + COMPARE_WORDS + PLAY_WORDS + SEARCH_WORDS + OPEN_WORDS
+)
 
 # Words that only carry politeness / grammar, never meaning for a search.
 FILLER_WORDS = [
@@ -169,8 +174,9 @@ _STRONG_MARKERS = _compile(
         "vajav", "bharo", "bhar do", "bharun", "bharaycha", "dhoondo", "dhundo",
         "khojo", "shodha", "ughada", "ughad", "kimat", "keemat", "batao",
         "sanga", "sangun", "mujhe", "mujhko", "mala", "ahe", "ahet", "nahi",
-        "nahin", "karo", "kar do", "kiti", "kitne", "tulna", "saransh",
-        "samjhao", "samjavun", "dya", "pahije", "jao",
+        "nahin", "karo", "kar do", "kiti", "kitne", "kitna", "kitni", "daam",
+        "bhav", "tulna", "saransh", "samjhao", "samjavun", "dya", "pahije",
+        "jao",
     ]
 )
 
@@ -197,25 +203,31 @@ def _platform(text: str) -> Optional[str]:
 
 
 def _action(text: str) -> Optional[str]:
-    """Order matters: 'youtube kholo aur gaana chalao' is a play, not an open."""
+    """Order matters: 'youtube kholo aur gaana chalao' is a play, not an open.
+
+    Explicit play/search verbs also win over price words, because "cost",
+    "rate" and "kitne" frequently appear inside the query itself
+    ("google pe cost of living search karo").
+    """
     if FILL_FORM is not None and FILL_FORM.search(text):
         return "fill_form"
     if COMPARE_RE is not None and COMPARE_RE.search(text):
-        return "compare_prices"
-    if PRICE_RE is not None and PRICE_RE.search(text):
         return "compare_prices"
     if PLAY_RE is not None and PLAY_RE.search(text):
         return "play"
     if SEARCH_RE is not None and SEARCH_RE.search(text):
         return "search"
+    if PRICE_RE is not None and PRICE_RE.search(text):
+        return "compare_prices"
     if OPEN_RE is not None and OPEN_RE.search(text):
         return "open"
     return None
 
 
 def _query(work: str, action: str) -> str:
+    action_pattern = ACTION_ANY if action == "compare_prices" else NON_PRICE_ACTION_ANY
     for pattern in (
-        PLATFORM_ANY, ACTION_ANY, FILLER, POSTPOSITIONS, CONJUNCTIONS,
+        PLATFORM_ANY, action_pattern, FILLER, POSTPOSITIONS, CONJUNCTIONS,
         POLITE, AUXILIARIES,
     ):
         work = _sub(work, pattern)
