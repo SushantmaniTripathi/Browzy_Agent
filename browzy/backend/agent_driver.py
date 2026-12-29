@@ -208,7 +208,11 @@ class PlaywrightDriver:
             clicked = await page.evaluate(
                 "(i) => { const e = document.querySelector(`[data-bz-id=\"${i}\"]`);"
                 " if (!e || e.disabled || e.getAttribute('aria-disabled') === 'true')"
-                " return false; e.click(); return true; }",
+                " return false;"
+                " const st = getComputedStyle(e); const r = e.getBoundingClientRect();"
+                " if (r.width < 2 || r.height < 2 || st.visibility === 'hidden'"
+                " || st.display === 'none' || st.opacity === '0') return false;"
+                " e.click(); return true; }",
                 target_id,
             )
             if clicked:

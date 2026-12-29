@@ -363,6 +363,9 @@ def test_click_dom_fallback_skips_disabled_controls():
     fallback_script = page.scripts[-1][0]
     assert "e.disabled" in fallback_script
     assert "aria-disabled" in fallback_script
+    assert "getComputedStyle(e)" in fallback_script
+    assert "getBoundingClientRect()" in fallback_script
+    assert "e.click()" in fallback_script
 
 
 def test_type_text_clears_fills_types_and_optionally_submits():
