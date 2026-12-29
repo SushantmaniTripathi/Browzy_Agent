@@ -45,6 +45,13 @@ def test_parse_price_keeps_a_discounted_price_when_it_is_the_only_one():
     assert parse_price("\u20b969,999 \u20b979,999 12% off") == 69999
 
 
+def test_parse_price_sees_currency_words_in_any_case_as_boundaries():
+    # The trailing discount belongs to the second price; the first must win.
+    assert parse_price("\u20b979,999 INR 69,999 12% off") == 79999
+    assert parse_price("Rs 79,999 Rs 69,999 12% off") == 79999
+    assert parse_price("\u20b961,999 inr 79,999 save 15%") == 61999
+
+
 def test_parse_price_rejects_empty_and_tiny_values():
     assert parse_price(None) is None
     assert parse_price("") is None

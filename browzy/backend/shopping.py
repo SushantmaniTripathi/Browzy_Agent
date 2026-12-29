@@ -18,6 +18,7 @@ PRICE_RE = re.compile(
     re.IGNORECASE,
 )
 NUMBER_RE = re.compile(r"\d[\d.,]*")
+_CURRENCY_SPLIT_RE = re.compile(r"[₹$€£¥]|Rs\.?|INR|USD|EUR|GBP", re.IGNORECASE)
 
 SEARCH_URLS = {
     "amazon": "https://www.amazon.com/s?k={q}",
@@ -129,7 +130,7 @@ def parse_price(raw: Any) -> Optional[float]:
         if value is None:
             continue
         tail = text[match.end(): match.end() + 20]
-        tail = re.split(r"[₹$€£¥]|Rs\.?|INR|USD|EUR|GBP", tail, maxsplit=1)[0].lower()
+        tail = _CURRENCY_SPLIT_RE.split(tail, maxsplit=1)[0].lower()
         if re.search(r"(month|/mo|emi)", tail):
             continue
         if re.search(r"(off\b|%|save)", tail):
