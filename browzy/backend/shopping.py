@@ -216,8 +216,21 @@ def matches_query(title: str, query: str) -> bool:
     specific_words = [word for word in words if word not in GENERIC_QUERY_WORDS]
     numbers = [t for t in tokens if t.isdigit()]
 
+    # "128 GB" in a title and "128GB" in a query describe the same variant.
+    spec_title = re.sub(r"\b(\d+)\s+(gb|tb|mb)\b", r"\1\2", lowered)
+
     def contains_word(word: str) -> bool:
-        return word in lowered or (word.endswith("s") and word[:-1] in lowered)
+        if re.fullmatch(r"\d+(?:gb|tb|mb)", word):
+            return bool(
+                re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", spec_title)
+            )
+        candidates = {word}
+        if word.endswith("s") and len(word) > 3:
+            candidates.add(word[:-1])
+        return any(
+            re.search(rf"(?<![a-z0-9]){re.escape(candidate)}s?(?![a-z0-9])", lowered)
+            for candidate in candidates
+        )
 
     # Generic terms such as "phones" are useful category filters, but named
     # products/brands must all match; "iPhone" must never return a realme card.

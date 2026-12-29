@@ -70,6 +70,15 @@ def test_matches_query_requires_the_requested_model():
     assert matches_query("Anything", "")
 
 
+def test_matches_query_uses_token_boundaries_and_normalizes_storage():
+    # "one" must not match "iPhone" just because it is a substring.
+    assert not matches_query("Apple iPhone 15", "one")
+    assert matches_query("Apple One subscription", "one")
+    assert not matches_query("Boating gear", "boat")
+    assert matches_query("Apple iPhone 15 (128 GB)", "iPhone 15 128GB")
+    assert not matches_query("Apple iPhone 15 (128 GB)", "iPhone 15 256GB")
+
+
 def test_is_listing_usable_blocks_accessories_and_condition_terms():
     assert is_listing_usable("Apple iPhone 15", "iPhone 15")
     assert not is_listing_usable("iPhone 15 Silicone Case", "iPhone 15")
