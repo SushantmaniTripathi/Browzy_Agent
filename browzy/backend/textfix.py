@@ -56,7 +56,9 @@ TRAVEL = {
     "oneway", "roundtrip",
 }
 
-POLITE_PREFIXES = {"", "please", "kindly", "hey", "hi", "ok", "okay", "can", "could"}
+POLITE_PREFIXES = {
+    "", "please", "kindly", "hey", "hi", "ok", "okay", "can", "could", "pls", "plz",
+}
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\u2019-]*")
 _PROTECT_RE = re.compile(r"https?://\S+|www\.\S+|\S+@\S+\.\S+")
@@ -179,7 +181,7 @@ def normalize_typos(text: str) -> Tuple[str, List[Tuple[str, str]]]:
         candidate = _nearest(token[2], COMMANDS, 1 if len(token[2]) >= 4 else 0)
         if candidate:
             replace(token, candidate)
-        break
+            break
 
     # 2. Site names anywhere (one edit for words of 5+ letters).
     for token in tokens:

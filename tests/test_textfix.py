@@ -76,6 +76,13 @@ def test_sentence_case_and_all_caps_are_preserved():
     assert fixed == "Open Youtube"
 
 
+def test_command_after_a_polite_prefix_is_repaired():
+    assert normalize_typos("please opne yotube")[0] == "please open youtube"
+    assert normalize_typos("pls opne yotube")[0] == "pls open youtube"
+    # The polite word itself must never be rewritten into a command.
+    assert normalize_typos("hey yotube")[0] == "hey youtube"
+
+
 def test_unknown_site_name_is_not_guessed():
     fixed, notes = normalize_typos("open mycompanyportal and search leave")
     assert fixed == "open mycompanyportal and search leave"
