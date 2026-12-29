@@ -21,6 +21,7 @@ import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote_plus, urlparse
@@ -47,16 +48,38 @@ from .browser_observation import (
     observe_page,
     page_fingerprint as _page_fingerprint,
 )
+from .agent_driver import PlaywrightDriver
 from .browser_session import ConnectionManager
+from .resilient_agent import (
+    CANCEL_RE,
+    PendingTask,
+    ResilientAgent,
+    clear_pending,
+    peek_pending,
+    store_pending,
+    take_pending,
+)
 from .task_runtime import (
     BrowserTaskRuntime,
     MAX_ACTION_FAILURES,
     MAX_AGENT_ACTIONS,
     MAX_AGENT_TURNS,
 )
-from .travel import SITE_PATTERNS, SITE_URLS, parse_flight_request
+from .travel import (
+    FlightSearchError,
+    SITE_PATTERNS,
+    SITE_URLS,
+    _new_monitor as _ensure_activity_monitor,
+    _user_pause,
+    parse_date_expression,
+    parse_flight_request,
+    run_google_flights_search,
+    time_preference,
+    trip_type_mentioned,
+)
 from . import documents, forms, shopping, voice
 from . import language as lang
+from . import textfix
 from .database import (
     init_db,
     save_message,
@@ -73,6 +96,14 @@ from .database import (
 WS_HOST = "localhost"
 WS_PORT = int(os.getenv("BROWZY_PORT", "8764"))
 
+# Browser actions are deliberately paced for the visible side panel. A user
+# sees the agent consider each substep before it interacts with the page. The
+# setting remains configurable for accessibility or automated development.
+try:
+    UI_STEP_THINK_SECONDS = max(0.0, float(os.getenv("BROWZY_STEP_THINK_SECONDS", "2")))
+except ValueError:
+    UI_STEP_THINK_SECONDS = 2.0
+
 BASE_DIR = Path(__file__).resolve().parent
 EXTENSION_DIR = BASE_DIR.parent / "extension"
 STATIC_DIR = EXTENSION_DIR  # panel assets are served from /static for debugging
@@ -86,6 +117,23 @@ USER_DATA_DIR = APP_HOME / "UserData"
 
 OLLAMA_URL = os.getenv("BROWZY_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 DEFAULT_MODEL = os.getenv("BROWZY_MODEL", "").strip()
+
+
+def _parse_positive_int(raw: str) -> Optional[int]:
+    try:
+        value = int(str(raw or "").strip())
+        return value if value > 0 else None
+    except ValueError:
+        return None
+
+
+def _ollama_num_ctx() -> Optional[int]:
+    """Return configured Ollama context window (num_ctx) from env, if set."""
+    raw = os.getenv("BROWZY_OLLAMA_NUM_CTX", "").strip() or os.getenv("OLLAMA_CONTEXT_LENGTH", "").strip()
+    return _parse_positive_int(raw)
+
+
+OLLAMA_NUM_CTX = _ollama_num_ctx()
 SYSTEM_PROMPT = (
     "You are Browzy, a concise and friendly AI assistant embedded in a web "
     "browser side panel. Help the user understand web pages, answer questions, "
@@ -97,10 +145,11 @@ SYSTEM_PROMPT = (
 )
 MAX_CONTEXT_MESSAGES = 12
 
-# Prefer small, non-thinking instruct models for snappy chat. If they are not
-# installed we fall back to whatever Ollama has (qwen3 is a reasoning model and
-# will be slower / show a "Thinking…" state).
+# Prefer qwen3 for chat. If it is not installed, fall back to other available
+# models in this list.
 MODEL_PREFERENCE = [
+    "browzy-qwen3:4b",
+    "qwen3:4b",
     "llama3.2:3b",
     "llama3.2:1b",
     "qwen2.5:3b",
@@ -108,7 +157,6 @@ MODEL_PREFERENCE = [
     "phi3:3.8b",
     "gemma3:4b",
     "mistral:7b",
-    "qwen3:4b",
 ]
 
 
@@ -865,15 +913,20 @@ async def stream_ollama_chat(
             + page_context[:6000]
         )
 
+    options: Dict[str, Any] = {
+        "temperature": 0.6,
+        "num_predict": 512 if thinking_model else 256,
+    }
+    num_ctx = _ollama_num_ctx()
+    if num_ctx is not None:
+        options["num_ctx"] = num_ctx
+
     payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
         "stream": True,
         "keep_alive": "30m",
-        "options": {
-            "temperature": 0.6,
-            "num_predict": 512 if thinking_model else 256,
-        },
+        "options": options,
     }
     if thinking_model:
         payload["think"] = True
@@ -942,6 +995,8 @@ AGENTIC_BROWSER_HINTS = (
     "join the meeting", "join meeting", "join this link", "click this link",
     "click the link", "click this", "click that", "click it",
     "click the first", "click first", "connect to the meeting",
+    "click the top link", "click the top result", "click the top one",
+    "click the first link", "click the first result",
     "connect to this link", "join a new meet", "join new meet",
     "join with code", "meeting code", "meet code",
 )
@@ -970,6 +1025,11 @@ CLICK_PRONOUNS = {
     "the link", "link", "this button", "that button", "the button",
     "this one", "that one", "the first", "first", "first link", "first result",
     "next one", "the next one", "the result", "result",
+    # "click the top link" names a position, not a control label: the agent has
+    # to look at the live results. Treating it as a label made it a no-op.
+    "top", "the top", "top one", "the top one", "top link", "the top link",
+    "top result", "the top result", "top match", "the top match",
+    "topmost", "the topmost link", "first match", "the first match",
     # Keyboard keys are handled by the agent's press_key tool, not by clicking.
     "enter", "esc", "escape", "tab", "space", "backspace", "delete",
     "arrowup", "arrowdown", "arrowleft", "arrowright",
@@ -977,8 +1037,11 @@ CLICK_PRONOUNS = {
 
 COMMAND_PREFIX_RE = re.compile(
     r"^(?:open|go\s+to|goto|navigate(?:\s+to)?|visit|launch|search(?:\s+for)?|"
-    r"google|look\s+up|play|watch|stream|click|press|scroll|download|"
-    r"buy|add\s+to\s+cart|log\s*in|sign\s*in)\b",
+    r"google|look\s+up|look\s+for|find|play|watch|stream|click|press|scroll|"
+    r"download|buy|add\s+to\s+cart|log\s*in|sign\s*in|"
+    # Transactional requests on a named site ("book a table on zomato",
+    # "order milk from blinkit") are browser work, not chat answers.
+    r"order|book|reserve|browse|schedule)\b",
     re.IGNORECASE,
 )
 POLITE_PREFIX_RE = re.compile(
@@ -1010,6 +1073,11 @@ BROWSER_AGENT_PROMPT = (
     "Do not re-observe an unchanged page.\n"
     "- DECIDE from the user's original intent, not from whatever the current "
     "page suggests.\n"
+    "- If the current page cannot satisfy the request (wrong site, empty "
+    "results, 404, a page the user never asked for), navigate to a site that "
+    "can or search for it. Never answer by explaining that the current page is "
+    "unsuitable and never reply with a list of websites the user could try; "
+    "that is a refusal, not a result.\n"
     "- EXECUTE with open_url, click, type_text, press_key or scroll. Prefer "
     "visible role/text/label targets. Batch obvious sequential actions (click a "
     "field, type, click submit) in one response. The executor stops the batch "
@@ -1207,6 +1275,40 @@ def _is_form_fill_request(text: str) -> bool:
     return bool(FILL_FORM_RE.search(text or ""))
 
 
+# A bare "yes" is not a command on its own, but after Browzy offered to do
+# something in the browser ("want me to search LinkedIn?") it must continue that
+# task instead of starting a fresh chat turn that does nothing.
+AFFIRMATION_RE = re.compile(
+    r"^\s*(?:yes|yeah|yep|yup|ok|okay|sure|alright|do\s+it|go\s+ahead|"
+    r"please\s+do|haan|han|ha|हाँ|हां|ठीक|कर\s*दो|करा)"
+    r"(?:\s+(?:do\s+it|please|then))?\s*[.!]*\s*$",
+    re.IGNORECASE,
+)
+OFFER_RE = re.compile(
+    r"\b(?:want\s+me\s+to|shall\s+i|should\s+i|would\s+you\s+like|"
+    r"do\s+you\s+want|let\s+me\s+know\s+if\s+you'?d\s+like|"
+    r"i\s+can\s+(?:open|search|check|help|do|find))\b",
+    re.IGNORECASE,
+)
+SITE_MENTION_RE = re.compile(
+    r"\b(?:linkedin|naukri|indeed|glassdoor|amazon|flipkart|youtube|google|"
+    r"gmail|zomato|swiggy|blinkit|zepto|github|netflix|spotify|reddit|"
+    r"wikipedia|naukri\.com|[a-z0-9-]+\.(?:com|org|net|io|co|in|dev|ai))\b",
+    re.IGNORECASE,
+)
+
+
+def _is_affirmation(text: str) -> bool:
+    return bool(AFFIRMATION_RE.match(text or ""))
+
+
+def _is_browser_offer(text: str) -> bool:
+    """True when the assistant just offered a browser task the user can accept."""
+    body = text or ""
+    return bool(OFFER_RE.search(body) and SITE_MENTION_RE.search(body))
+
+
+
 def classify_intent(text: str) -> str:
     """Decide what the user asked for before any browser code runs.
 
@@ -1219,6 +1321,7 @@ def classify_intent(text: str) -> str:
         return "chat"
 
     probe = lang.normalize_command(raw)
+    probe, _ = textfix.normalize_typos(probe)
     command = _strip_polite_prefix(probe)
     lowered = f"{raw} {probe}".lower()
 
@@ -1261,8 +1364,7 @@ def classify_intent(text: str) -> str:
     if FULL_URL_RE.search(probe):
         return "browser"
 
-    # A site plus an explicit search verb is still a command; a bare "find"
-    # stays chat so code/knowledge questions are not sent to Google.
+    # A site plus an explicit search verb is still a command.
     if DOMAIN_RE.search(probe) and re.search(
         r"\b(?:search|find|play|watch|look\s+up)\b", probe, re.IGNORECASE
     ):
@@ -1418,6 +1520,20 @@ PLATFORM_PATTERNS = (
     ("oneplus", re.compile(r"\boneplus\b", re.IGNORECASE)),
     ("mi", re.compile(r"\bmi\b", re.IGNORECASE)),
     ("realme", re.compile(r"\brealme\b", re.IGNORECASE)),
+    # Sites the user names by brand rather than by domain ("find jobs on
+    # linkedin", "order lunch on swiggy"). These are recognized destinations,
+    # not a default choice: the query stays whatever the user asked for.
+    ("linkedin", re.compile(r"\blinkedin\b", re.IGNORECASE)),
+    ("naukri", re.compile(r"\bnaukri\b", re.IGNORECASE)),
+    ("indeed", re.compile(r"\bindeed\b", re.IGNORECASE)),
+    ("glassdoor", re.compile(r"\bglassdoor\b", re.IGNORECASE)),
+    ("instagram", re.compile(r"\binstagram\b|\binsta\b", re.IGNORECASE)),
+    ("netflix", re.compile(r"\bnetflix\b", re.IGNORECASE)),
+    ("zepto", re.compile(r"\bzepto\b", re.IGNORECASE)),
+    ("zomato", re.compile(r"\bzomato\b", re.IGNORECASE)),
+    ("swiggy", re.compile(r"\bswiggy\b", re.IGNORECASE)),
+    ("blinkit", re.compile(r"\bblinkit\b", re.IGNORECASE)),
+    ("stackoverflow", re.compile(r"\bstack\s*overflow\b", re.IGNORECASE)),
 )
 
 DOMAIN_RE = re.compile(r"\b([a-z0-9-]+\.(?:com|org|net|io|co|in|dev|ai|tv))\b", re.IGNORECASE)
@@ -1437,13 +1553,38 @@ SITE_SPOKEN_RE = re.compile(
     r"(?:youtube|yt|google|amazon|flipkart|ebay|walmart|best\s?buy|myntra|meesho|"
     r"aliexpress|wikipedia|spotify|reddit|github|duckduckgo|ddg|croma|"
     r"reliance\s+digital|vijay\s+sales|apple|samsung|oneplus|mi|realme|"
+    r"linkedin|naukri|indeed|glassdoor|instagram|insta|netflix|zepto|zomato|"
+    r"swiggy|blinkit|stack\s*overflow|"
     r"the web|the internet)"
     r"\b.*$",
     re.IGNORECASE,
 )
 TAIL_ACTION_RE = re.compile(
     r"\s*(?:,|;|and|then)\s*(?:please\s+)?"
-    r"(?:play|watch|stream|open|click|start|press|select|hit)\b.*$",
+    r"(?:play|watch|stream|open|click|start|press|select|hit|choose|"
+    r"buy|purchase|order|add|checkout|submit|confirm|book)\b.*$",
+    re.IGNORECASE,
+)
+# A follow-up clause is the part of the instruction after the search itself:
+# "go to zepto.com, search for coco cola and click buy" -> "click buy".
+FOLLOWUP_RE = re.compile(
+    r"\s*(?:,|;|\band\b|\bthen\b)\s*(?:please\s+)?"
+    r"(?=(?:click|press|select|choose|add|buy|purchase|order|checkout|"
+    r"submit|confirm|book|fill|type|scroll|compose|write|draft|reply|"
+    r"forward|send|join)\b)",
+    re.IGNORECASE,
+)
+# Tails that can only be decided from the live page (a compose window, a reply
+# form, a meeting lobby). Opening the site stays deterministic.
+AGENTIC_TAIL_RE = re.compile(
+    r"^(?:compose|write|draft|reply|forward|send|join|connect)\b",
+    re.IGNORECASE,
+)
+# "order lunch on swiggy", "book a table on zomato": the destination is known
+# but the actual transaction happens on the live site, so it becomes an open +
+# follow-up instead of a chat answer or a silent home page.
+TRANSACTION_RE = re.compile(
+    r"^(?:order|book|reserve|buy|purchase|browse|schedule)\b",
     re.IGNORECASE,
 )
 TAIL_FIRST_RE = re.compile(
@@ -1472,6 +1613,28 @@ def _clean_query(query: str) -> str:
     cleaned = re.sub(r"^(?:find|search(?:\s+for)?|look\s+(?:up|for))\s+", "", cleaned, flags=re.IGNORECASE)
     cleaned = TRAILING_NOUN_RE.sub("", cleaned)
     return cleaned.strip(" .,!?:;\"'“”")
+
+
+def _followup_phrase(text: str, query: str) -> str:
+    """Return the action that follows the primary search in a compound request.
+
+    "go to zepto.com and search for coco cola and click buy" is one instruction
+    with two jobs. The deterministic parser can only do the search, so the tail
+    ("click buy") is carried in the plan and handed to the reasoning layer once
+    the results are actually on screen.
+    """
+    if not text:
+        return ""
+    match = FOLLOWUP_RE.search(text)
+    if not match:
+        return ""
+    tail = text[match.end():].strip(" .,!?:;\"'“”")
+    if not tail or len(tail) > 160:
+        return ""
+    # A tail that only repeats the query is not a follow-up action.
+    if query and tail.lower() == query.strip().lower():
+        return ""
+    return tail
 
 
 def _extract_query(text: str) -> str:
@@ -1597,7 +1760,8 @@ def _travel_query(text: str) -> str:
 
 def _travel_plan(text: str) -> Optional[Dict[str, Any]]:
     """Route flight/train/hotel/bus requests to a travel surface, not a shop."""
-    command = _strip_polite_prefix((text or "").strip())
+    corrected, _ = textfix.normalize_typos(text or "")
+    command = _strip_polite_prefix(corrected.strip())
     if not command:
         return None
 
@@ -1665,7 +1829,7 @@ def _travel_plan(text: str) -> Optional[Dict[str, Any]]:
         return {
             "platform": "google_flights",
             "query": query,
-            "url": "https://www.google.com/travel/flights?q=" + quote_plus(query),
+            "url": "https://www.google.com/travel/flights",
             "action": "travel",
         }
     if has_hotel:
@@ -1681,6 +1845,196 @@ def _travel_plan(text: str) -> Optional[Dict[str, Any]]:
         "url": "https://www.google.com/search?q=" + quote_plus(query),
         "action": "travel",
     }
+
+
+# ---------------------------------------------------------------------------
+# Flight clarification (one-way / round trip / missing date)
+# ---------------------------------------------------------------------------
+# A flight request that is missing a date or does not say one-way vs round trip
+# used to be guessed silently. Instead we ask once and offer one-click answers.
+# The partial request is kept briefly so the next turn can be merged into it.
+_TRAVEL_CLARIFICATION: Dict[str, Dict[str, Any]] = {}
+_TRAVEL_CLARIFICATION_TTL = 900.0
+
+
+def _store_travel_clarification(session_id: str, text: str, missing: str) -> None:
+    _TRAVEL_CLARIFICATION[session_id] = {
+        "text": text,
+        "missing": missing,
+        "ts": time.time(),
+    }
+
+
+def _take_travel_clarification(session_id: str) -> Optional[Dict[str, Any]]:
+    entry = _TRAVEL_CLARIFICATION.pop(session_id, None)
+    if not entry:
+        return None
+    if time.time() - float(entry.get("ts") or 0) > _TRAVEL_CLARIFICATION_TTL:
+        return None
+    return entry
+
+
+def _clear_travel_clarification(session_id: str) -> None:
+    _TRAVEL_CLARIFICATION.pop(session_id, None)
+
+
+def _flight_clarification(text: str) -> Optional[Dict[str, Any]]:
+    """Return the question a flight request needs, or None when it is complete."""
+    plan = _travel_plan(text) or {}
+    if plan.get("action") != "travel":
+        return None
+    if str(plan.get("platform") or "").lower() != "google_flights":
+        return None
+    origin = str(plan.get("origin") or "").strip()
+    destination = str(plan.get("destination") or "").strip()
+    if not (origin and destination):
+        return None
+    route = f"{origin} to {destination}"
+
+    if not plan.get("travel_date"):
+        return {
+            "missing": "date",
+            "question": f"Which date should I search for the {route} flight?",
+            "choices": [
+                {"label": "Today", "value": "today"},
+                {"label": "Tomorrow", "value": "tomorrow"},
+                {"label": "Day after tomorrow", "value": "day after tomorrow"},
+            ],
+        }
+
+    # Catch past departure dates upfront and ask a follow-up instead of failing mid-flow.
+    try:
+        dep_date = date.fromisoformat(str(plan["travel_date"]))
+    except ValueError:
+        dep_date = None
+    if dep_date is not None and dep_date < date.today():
+        today = date.today()
+        return {
+            "missing": "date",
+            "question": (
+                f"{dep_date.strftime('%d %b %Y')} is already in the past. "
+                f"Which upcoming date should I use for **{route}**?"
+            ),
+            "choices": [
+                {"label": f"Tomorrow ({(today + timedelta(days=1)).strftime('%d %b')})", "value": (today + timedelta(days=1)).isoformat()},
+                {"label": f"In 2 days ({(today + timedelta(days=2)).strftime('%d %b')})", "value": (today + timedelta(days=2)).isoformat()},
+                {"label": f"In 3 days ({(today + timedelta(days=3)).strftime('%d %b')})", "value": (today + timedelta(days=3)).isoformat()},
+            ],
+        }
+
+    if plan.get("trip_type") == "round_trip" and not plan.get("return_date"):
+        try:
+            base = date.fromisoformat(str(plan["travel_date"]))
+        except ValueError:
+            base = date.today()
+        choices = [
+            {
+                "label": f"{days} days later",
+                "value": f"returning {(base + timedelta(days=days)).isoformat()}",
+            }
+            for days in (3, 7, 14)
+        ]
+        return {
+            "missing": "return_date",
+            "question": f"When will you fly back from {destination} to {origin}?",
+            "choices": choices,
+        }
+
+    if plan.get("trip_type") == "round_trip" and plan.get("return_date") and dep_date is not None:
+        try:
+            ret_date = date.fromisoformat(str(plan["return_date"]))
+        except ValueError:
+            ret_date = None
+        if ret_date is not None and ret_date < dep_date:
+            return {
+                "missing": "return_date",
+                "question": (
+                    f"Return date ({ret_date.strftime('%d %b %Y')}) is before departure "
+                    f"({dep_date.strftime('%d %b %Y')}). Which return date should I use?"
+                ),
+                "choices": [
+                    {"label": f"{days} days after ({(dep_date + timedelta(days=days)).strftime('%d %b')})", "value": f"returning {(dep_date + timedelta(days=days)).isoformat()}"}
+                    for days in (2, 4, 7)
+                ],
+            }
+
+    if not plan.get("trip_type_explicit") and not plan.get("return_date"):
+        return {
+            "missing": "trip_type",
+            "question": f"Do you mean a one-way or round-trip for {route}?",
+            "choices": [
+                {"label": "One way", "value": "one way"},
+                {"label": "Round trip", "value": "round trip"},
+            ],
+        }
+
+    # Departure time is a preference, not a required itinerary field. Leaving
+    # it blank means "any time" and must not block an otherwise complete trip.
+    return None
+
+
+def _merge_travel_clarification(
+    entry: Dict[str, Any], answer: str
+) -> Optional[str]:
+    """Fold a one-click answer into the original request, or None if unrelated."""
+    text = (answer or "").strip()
+    if not text or CANCEL_RE.match(text):
+        return None
+    missing = str(entry.get("missing") or "")
+    original = str(entry.get("text") or "").strip()
+
+    if missing == "trip_type":
+        picked = trip_type_mentioned(text)
+        if picked is None:
+            if re.fullmatch(r"\s*(?:1|one)\s*", text, re.I):
+                picked = "one_way"
+            elif re.fullmatch(r"\s*(?:2|two)\s*", text, re.I):
+                picked = "round_trip"
+        if picked is None:
+            return None
+        return f"{original} {picked.replace('_', ' ')}"
+
+    if missing in ("date", "return_date"):
+        parsed = parse_date_expression(text)
+        if parsed is None:
+            return None
+        if missing == "date":
+            # Replace any existing date token (e.g. an old past date) so the
+            # merged command uses the newly chosen date instead of the old one.
+            cleaned = re.sub(
+                r"\b(?:on\s+)?\d{4}-\d{1,2}-\d{1,2}\b|"
+                r"\b(?:on\s+)?\d{1,2}(?:st|nd|rd|th)?\s+"
+                r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+                r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+                r"(?:\s*,?\s*\d{4})?\b|"
+                r"\b(?:on\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+                r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+                r"\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?\b|"
+                r"\b(?:today|tomorrow|tmrw|tomorow|day\s+after\s+tomorrow)\b",
+                "",
+                original,
+                flags=re.IGNORECASE,
+            )
+            cleaned = re.sub(r"\s+", " ", cleaned).strip()
+            return f"{cleaned} on {parsed.isoformat()}"
+        cleaned = re.sub(
+            r"\b(?:return(?:ing)?|back\s+on|return\s+date)\s+\S+(?:\s+\S+){0,2}",
+            "",
+            original,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        return f"{cleaned} returning {parsed.isoformat()}"
+
+    if missing == "time":
+        picked = time_preference(text)
+        if picked:
+            return f"{original} {picked}"
+        if re.search(r"\b(?:any(?:\s+time)?|no preference|whenever|doesn'?t matter)\b", text, re.I):
+            return f"{original} any time"
+        return None
+
+    return None
 
 
 def _extract_shopping_filters(text: str) -> Dict[str, Any]:
@@ -1716,6 +2070,9 @@ def parse_instruction(text: str) -> Optional[Dict[str, Any]]:
 
     # Hindi / Marathi / Hinglish -> canonical English command, query untouched.
     text = lang.normalize_command(text)
+    # Repair control-word typos ("opne yotube", "flgiht from mubmai") before the
+    # regex parser sees them. Search queries are left alone by textfix.
+    text, _ = textfix.normalize_typos(text)
     command = _strip_polite_prefix(text)
 
     # Explicit controls and the Meet new-meeting flow are deterministic. They
@@ -1774,6 +2131,25 @@ def parse_instruction(text: str) -> Optional[Dict[str, Any]]:
                 "action": "compare_prices",
             }
 
+    # "open gmail and compose an email to john": opening the site is
+    # deterministic, but composing depends on the live page. Keep the tail as a
+    # follow-up instead of folding it into a bogus search query.
+    if platform:
+        tail = _followup_phrase(text, "")
+        if tail and AGENTIC_TAIL_RE.match(tail):
+            return {
+                "platform": platform, "query": "", "action": "open",
+                "followup": tail,
+            }
+
+    # A named-site transaction keeps the whole request as the follow-up: the
+    # agent picks the items/fields on the real page instead of guessing.
+    if platform and TRANSACTION_RE.match(command):
+        return {
+            "platform": platform, "query": "", "action": "open",
+            "followup": command,
+        }
+
     query = _extract_query(text)
     play = bool(PLAY_WORDS.search(text))
     search = bool(SEARCH_WORDS.search(text))
@@ -1786,7 +2162,13 @@ def parse_instruction(text: str) -> Optional[Dict[str, Any]]:
 
     if search and query:
         target = platform or "google"
-        return {"platform": target, "query": query, "action": "search"}
+        plan: Dict[str, Any] = {
+            "platform": target, "query": query, "action": "search"
+        }
+        followup = _followup_phrase(text, query)
+        if followup:
+            plan["followup"] = followup
+        return plan
 
     if play and query:
         # "play carry" with no site almost always means YouTube, not a text search.
@@ -1796,10 +2178,18 @@ def parse_instruction(text: str) -> Optional[Dict[str, Any]]:
 
     # "open youtube for lofi beats" -> a search, not just the home page.
     if platform and query and query.lower() not in (platform, site or "") and len(query) > 2:
-        return {"platform": platform, "query": query, "action": "search"}
+        plan = {"platform": platform, "query": query, "action": "search"}
+        followup = _followup_phrase(text, query)
+        if followup:
+            plan["followup"] = followup
+        return plan
 
     if platform or site:
-        return {"platform": platform or site, "query": "", "action": "open"}
+        plan = {"platform": platform or site, "query": "", "action": "open"}
+        followup = _followup_phrase(text, "")
+        if followup:
+            plan["followup"] = followup
+        return plan
 
     return None
 
@@ -1816,6 +2206,33 @@ def _active_page():
             manager.page = pages[-1]
             return manager.page
     return None
+
+
+async def _focused_page():
+    """The tab the user is actually looking at.
+
+    ``manager.page`` tracks the tab Browzy opened, but a link or an "Apply"
+    button can open the real form in a *new* tab, and then the panel used to
+    inspect the stale tab and report "No form found". ``document.hasFocus()`` is
+    the only reliable signal Playwright exposes for the foreground tab.
+    """
+    context = manager.context
+    if context is None:
+        return None
+    try:
+        pages = [p for p in context.pages if not p.is_closed()]
+    except Exception:
+        pages = []
+    if not pages:
+        return _active_page()
+    for page in reversed(pages):
+        try:
+            if await page.evaluate("() => document.hasFocus()"):
+                manager.page = page
+                return page
+        except Exception:
+            continue
+    return _active_page()
 
 
 async def _grant_meet_permissions(page) -> None:
@@ -2096,9 +2513,86 @@ CONSENT_SELECTORS = (
 async def _emit_action(
     websocket: WebSocket, session_id: str, tool: str, args: Dict[str, Any], label: str
 ) -> None:
+    # Send the intent first, then give the side panel a short, deliberate
+    # thinking beat before the browser changes. Keeping this here, rather than
+    # only in JavaScript, means the browser cannot race ahead of what the user
+    # is being shown.
     await manager.send_personal(websocket, {
         "type": "action",
-        "data": {"tool": tool, "args": args, "label": label},
+        "data": {
+            "tool": tool,
+            "args": args,
+            # Preview the concrete next step instead of a generic "thinking"
+            # string: the panel replaces this line with the same label once the
+            # action starts, so the transcript never loses the intent.
+            "label": label,
+            "phase": "thinking",
+        },
+        "session_id": session_id,
+    })
+    if UI_STEP_THINK_SECONDS:
+        await asyncio.sleep(UI_STEP_THINK_SECONDS)
+    try:
+        page = await _focused_page()
+        if page is not None:
+            await _ensure_activity_monitor(page)
+            await _user_pause()
+    except Exception:
+        pass
+    await manager.send_personal(websocket, {
+        "type": "action",
+        "data": {"tool": tool, "args": args, "label": label, "phase": "executing"},
+        "session_id": session_id,
+    })
+
+
+async def _emit_decision(
+    websocket: WebSocket, session_id: str, text: str
+) -> None:
+    """Record a *decision* (retry, alternate route, typo repair) in the chat.
+
+    Unlike a browser step this line is persistent and is not replaced by the
+    next action, so the user can see why the agent changed approach.
+    """
+    label = (text or "").strip()
+    if not label:
+        return
+    await manager.send_personal(websocket, {
+        "type": "action",
+        "data": {"tool": "decision", "args": {}, "label": label, "phase": "decision"},
+        "session_id": session_id,
+    })
+
+
+# ---------------------------------------------------------------------------
+# Clickable answer choices
+# ---------------------------------------------------------------------------
+# A clarification ("one way or round trip?") is only useful if the user can
+# answer with one click. Choices are produced by the turn that asked the
+# question, sent to the panel as its own event, and saved with the assistant
+# message so reopening the conversation still shows them.
+_TURN_CHOICES: Dict[str, List[Dict[str, str]]] = {}
+
+
+def _set_choices(session_id: str, options: Optional[List[Dict[str, str]]]) -> None:
+    if options:
+        _TURN_CHOICES[session_id] = list(options)
+    else:
+        _TURN_CHOICES.pop(session_id, None)
+
+
+def _pop_choices(session_id: str) -> List[Dict[str, str]]:
+    return _TURN_CHOICES.pop(session_id, [])
+
+
+async def _send_choices(
+    websocket: WebSocket, session_id: str, options: List[Dict[str, str]]
+) -> None:
+    if not options:
+        return
+    await manager.send_personal(websocket, {
+        "type": "choices",
+        "data": {"options": options},
         "session_id": session_id,
     })
 
@@ -2166,6 +2660,212 @@ async def _youtube_search(page, query: str) -> Dict[str, Any]:
         pass
     return {"ok": True, "url": page.url, "title": await page.title()}
 
+
+
+# A search box is not always the first text input: sites put a hidden location
+# picker or a newsletter field first. Score every visible candidate instead of
+# grabbing `input[type=text]` blindly, then let the caller try them in order.
+SEARCH_CANDIDATE_JS = r"""
+() => {
+  const isVisible = (el) => {
+    if (!(el instanceof HTMLElement) || el.disabled || el.readOnly) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 12) return false;
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') return false;
+    if (Number(style.opacity || '1') < 0.05) return false;
+    return rect.bottom > 0 && rect.top < window.innerHeight + 200;
+  };
+  const describe = (el) => [
+    el.getAttribute('type') || '',
+    el.getAttribute('name') || '',
+    el.id || '',
+    el.getAttribute('placeholder') || '',
+    el.getAttribute('aria-label') || '',
+    el.getAttribute('title') || '',
+    el.getAttribute('role') || '',
+  ].join(' ').toLowerCase();
+  const rows = [];
+  document.querySelectorAll(
+    'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])' +
+    ':not([type="file"]):not([type="password"]), [role="searchbox"], ' +
+    '[contenteditable="true"]'
+  ).forEach((el) => {
+    if (!isVisible(el)) return;
+    const hay = describe(el);
+    let score = 0;
+    if ((el.getAttribute('type') || '').toLowerCase() === 'search') score += 60;
+    if (/search|query|keyword|find/.test(hay)) score += 40;
+    if (/\bq\b/.test(hay)) score += 15;
+    if (el.closest('[role="search"], form[role="search"], header, nav')) score += 20;
+    if (el.form && /search/i.test(el.form.getAttribute('action') || '')) score += 30;
+    if (/location|address|pincode|zip|city|phone|mobile|email|login|otp|password/.test(hay)) {
+      score -= 50;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.top < 160) score += 10;
+    if (rect.width > 220) score += 5;
+    rows.push({ el, score, hay: hay.slice(0, 120) });
+  });
+  rows.sort((a, b) => b.score - a.score);
+  return rows.slice(0, 4).map((row, index) => {
+    row.el.setAttribute('data-browzy-search-index', String(index));
+    return { index, score: row.score, hint: row.hay };
+  });
+}
+"""
+
+SEARCH_STATE_JS = r"""
+(query) => {
+  const tokens = (query || '').toLowerCase().split(/\s+/).filter(t => t.length > 1);
+  const text = ((document.body && document.body.innerText) || '').toLowerCase();
+  const url = (location.href || '').toLowerCase();
+  return {
+    url: location.href,
+    hits: tokens.filter(t => text.includes(t) || url.includes(t)).length,
+    total: tokens.length,
+    text_length: text.length,
+    links: document.querySelectorAll('a[href]').length,
+  };
+}
+"""
+
+
+async def _search_state(page, query: str) -> Dict[str, Any]:
+    try:
+        return await page.evaluate(SEARCH_STATE_JS, query) or {}
+    except Exception:
+        return {}
+
+
+def _looks_searched(baseline: Dict[str, Any], after: Dict[str, Any]) -> bool:
+    """Report success only when the page actually moved past the search box."""
+    if not after or not baseline:
+        return False
+    if after.get("url") and after.get("url") != baseline.get("url"):
+        return True
+    total = int(after.get("total") or 0)
+    if total and int(after.get("hits") or 0) < total:
+        # The query is not anywhere on the page yet, so nothing was searched.
+        return False
+    text_changed = int(after.get("text_length") or 0) != int(
+        baseline.get("text_length") or 0
+    )
+    more_links = int(after.get("links") or 0) >= int(baseline.get("links") or 0) + 5
+    return text_changed or more_links
+
+
+async def _clear_search_tags(page) -> None:
+    try:
+        await page.evaluate(
+            "() => document.querySelectorAll('[data-browzy-search-index]')"
+            ".forEach((el) => el.removeAttribute('data-browzy-search-index'))"
+        )
+    except Exception:
+        pass
+
+
+async def _search_within_site(page, query: str) -> Dict[str, Any]:
+    """Type the query into a site's *own* search box, on the site itself.
+
+    This never substitutes a web search for the site the user asked for. It
+    returns ``{"ok": False, "reason": ...}`` when no usable field responds so
+    the caller can keep the user's intent (reason on the live page) instead of
+    silently redirecting to DuckDuckGo/Google.
+    """
+    query = (query or "").strip()
+    if not query:
+        return {"ok": False, "reason": "the search query was empty"}
+
+    await _dismiss_consent(page)
+    baseline = await _search_state(page, query)
+
+    # Two passes: clicking a search box can re-render the header and replace the
+    # input node, so re-scan the live DOM once if the first pass finds nothing.
+    for _pass in range(2):
+        try:
+            candidates = await page.evaluate(SEARCH_CANDIDATE_JS) or []
+        except Exception as exc:
+            return {"ok": False, "reason": f"could not inspect the page ({exc})"}
+
+        if not candidates:
+            if _pass == 0:
+                await page.wait_for_timeout(600)
+                continue
+            return {"ok": False, "reason": "the page has no visible search field"}
+
+        for candidate in candidates[:3]:
+            index = candidate.get("index", 0)
+            selector = f'[data-browzy-search-index="{index}"]'
+            try:
+                field = page.locator(selector).first
+                await field.scroll_into_view_if_needed(timeout=2000)
+                await field.click(timeout=3000)
+                await page.wait_for_timeout(150)
+                field = page.locator(selector).first
+                await field.fill("", timeout=3000)
+                await page.keyboard.type(query, delay=20)
+                await page.keyboard.press("Enter")
+            except Exception:
+                continue
+
+            for _ in range(10):
+                await page.wait_for_timeout(400)
+                if _looks_searched(baseline, await _search_state(page, query)):
+                    await _clear_search_tags(page)
+                    return {
+                        "ok": True,
+                        "url": page.url,
+                        "field": candidate.get("hint") or "",
+                    }
+
+            # Search overlays and SPA forms often swallow Enter. Submit the
+            # field's own form once before giving up on this candidate.
+            try:
+                submitted = await page.evaluate(
+                    """(index, value) => {
+                        const el = document.querySelector(
+                            `[data-browzy-search-index="${index}"]`);
+                        if (!el) return false;
+                        if (el.isContentEditable) {
+                            el.textContent = value;
+                        } else {
+                            const setter = Object.getOwnPropertyDescriptor(
+                                window.HTMLInputElement.prototype, 'value');
+                            if (setter && setter.set) setter.set.call(el, value);
+                            else el.value = value;
+                        }
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                        if (el.form && el.form.requestSubmit) {
+                            el.form.requestSubmit();
+                            return true;
+                        }
+                        return false;
+                    }""",
+                    index,
+                    query,
+                )
+            except Exception:
+                submitted = False
+
+            if submitted:
+                for _ in range(10):
+                    await page.wait_for_timeout(400)
+                    if _looks_searched(baseline, await _search_state(page, query)):
+                        await _clear_search_tags(page)
+                        return {
+                            "ok": True,
+                            "url": page.url,
+                            "field": candidate.get("hint") or "",
+                        }
+
+        await _clear_search_tags(page)
+
+    return {
+        "ok": False,
+        "reason": "the site's search field did not return results",
+    }
 
 
 async def _focus_page(page) -> None:
@@ -2700,6 +3400,7 @@ def _get_browser_graph():
                 goto=_goto_page,
                 dismiss=_dismiss_consent,
                 search=_youtube_search,
+                search_site=_search_within_site,
                 rank=rank_results,
                 click=click_result,
                 player=player_state,
@@ -2710,8 +3411,8 @@ def _get_browser_graph():
                 needs_agent=needs_agentic_browser_action,
                 click_control=click_visible_control,
                 start_meeting=_start_new_meeting,
-                agent=lambda ws, sid, model, thinking: run_browser_agent(
-                    ws, sid, model, thinking
+                agent=lambda ws, sid, model, thinking, instruction=None, plan=None: run_browser_agent(
+                    ws, sid, model, thinking, instruction=instruction, plan=plan
                 ),
             )
         )
@@ -2757,17 +3458,25 @@ async def ollama_chat_once(
     thinking_model: bool = False,
     json_mode: bool = False,
     num_predict: int = 512,
+    think: Optional[bool] = None,
 ) -> Dict[str, Any]:
+    options: Dict[str, Any] = {"temperature": 0.2, "num_predict": num_predict}
+    num_ctx = _ollama_num_ctx()
+    if num_ctx is not None:
+        options["num_ctx"] = num_ctx
+
     payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
         "stream": False,
         "keep_alive": "30m",
-        "options": {"temperature": 0.2, "num_predict": num_predict},
+        "options": options,
     }
     if tools:
         payload["tools"] = tools
-    if thinking_model:
+    if think is not None:
+        payload["think"] = think
+    elif thinking_model:
         payload["think"] = True
     if json_mode:
         payload["format"] = "json"
@@ -2786,6 +3495,29 @@ _INSTRUCTION_RE = re.compile(
     r"you\s+(?:can|should|need\s+to)|then\s+(?:click|press|type))\b",
     re.IGNORECASE,
 )
+
+# Prose that talks the user out of the task instead of doing it: "this is not a
+# job platform", "you can try LinkedIn", "here are some sites". The agent must
+# navigate/search instead of answering about the page it happens to be on.
+_STALL_RE = re.compile(
+    r"\bnot\s+(?:a|an|the)\s+(?:\w+\s+){0,2}(?:platform|site|website|page|app)\b"
+    r"|\bno\s+(?:\w+\s+){0,3}(?:jobs?|results?|listings?|products?)\b"
+    r"[^.\n]{0,40}\b(?:here|on\s+this\s+page)\b"
+    r"|\byou\s+(?:can|could|should|might)\s+(?:try|use|check)\b"
+    # "try: LinkedIn, Glassdoor" / "try these:" — the colon ends the word, so a
+    # trailing \b would never match.
+    r"|\btry\s*(?:these\s*)?:"
+    r"|\bhere\s+are\s+(?:some|a\s+few)\s+(?:sites|websites|options|places)\b"
+    r"|\bi\s+(?:can'?t|cannot|can\s*not)\s+(?:do|find|search|help\s+with)\s+"
+    r"(?:that|this)\b",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_stall(text: str) -> bool:
+    """True when the model declined the task instead of using the browser."""
+    body = (text or "").strip()
+    return bool(body) and bool(_STALL_RE.search(body))
 
 
 def _looks_like_instruction(text: str) -> bool:
@@ -2847,17 +3579,23 @@ def _unrequested_site_error(
     return ""
 
 
-async def run_browser_agent(
+async def run_browser_agent_legacy(
     websocket: WebSocket,
     session_id: str,
     model: str,
     thinking_model: bool,
+    instruction: Optional[str] = None,
 ) -> str:
-    """Hybrid browser loop: the model observes/decides, Playwright executes.
+    """Previous hybrid browser loop (kept behind BROWZY_LEGACY_AGENT=1).
+
+    Original docstring: Hybrid browser loop: the model observes/decides, Playwright executes.
 
     One observation per page state. A model turn may batch straight-line
     actions; execution stops on the first page change or failure and attaches a
     fresh page observation so the next decision is grounded in the real UI.
+
+    ``instruction`` lets a caller hand over only the remaining part of a
+    compound request (for example "click buy" after a search already ran).
     """
     messages = await _build_ollama_messages(session_id)
     messages[0]["content"] = messages[0]["content"] + "\n\n" + BROWSER_AGENT_PROMPT
@@ -2867,6 +3605,41 @@ async def run_browser_agent(
         if entry.get("role") == "user":
             user_text = str(entry.get("content") or "")
             break
+
+    # "yes" after an offer ("want me to search LinkedIn?") carries no task of
+    # its own. Recover the offer so the agent acts on what the user accepted.
+    if _is_affirmation(user_text):
+        offer = next(
+            (
+                str(entry.get("content") or "")
+                for entry in reversed(messages)
+                if entry.get("role") == "assistant"
+                and _is_browser_offer(str(entry.get("content") or ""))
+            ),
+            "",
+        )
+        if offer:
+            user_text = offer
+            messages.append({
+                "role": "user",
+                "content": (
+                    "The user accepted your offer. Carry it out now with browser "
+                    "tools instead of describing it. Offer: " + offer
+                ),
+            })
+
+    followup = (instruction or "").strip()
+    if followup:
+        # The page is already prepared by the deterministic steps. Ask only for
+        # the remaining action so the model does not redo the whole request.
+        messages.append({
+            "role": "user",
+            "content": (
+                "The requested site and search are already open. Continue with "
+                "only this remaining step on the current page: " + followup
+            ),
+        })
+        user_text = followup
 
     page = _active_page()
     if page is not None:
@@ -2880,6 +3653,7 @@ async def run_browser_agent(
     actions: List[str] = []
     final = ""
     nudged = False
+    stall_nudged = False
     pending_change = False
     continued_after_change = False
     verification_requested = False
@@ -2947,6 +3721,34 @@ async def run_browser_agent(
                     ),
                 })
                 continue
+            # A model that explains why the current page is unsuitable (or lists
+            # sites the user could try) has refused the task, not done it. Send
+            # it back to work: navigate to the right site and search there.
+            if not stall_nudged and not executed_actions and _looks_like_stall(final):
+                stall_nudged = True
+                messages.append({"role": "assistant", "content": final})
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "You have not performed a single browser action yet. Do "
+                        "not explain the page, do not list sites to try, and do "
+                        "not ask the user to search elsewhere. Use open_url to go "
+                        "to a site that can actually satisfy the request (the "
+                        "site the user named; otherwise the obvious destination "
+                        "for the task, or a search engine), then search there "
+                        "and complete the request with tools."
+                    ),
+                })
+                continue
+            # Still refusing after the nudge: say so plainly instead of
+            # forwarding the excuse as if it were a result.
+            if stall_nudged and not executed_actions and _looks_like_stall(final):
+                return (
+                    "I didn't perform a browser action for that request, so I "
+                    "can't confirm a result. Tell me which site to use, or say "
+                    "\u201csearch the web for \u2026\u201d and I'll open it and "
+                    "do the search visibly."
+                )
             break
 
         pending_change = False
@@ -3095,6 +3897,435 @@ async def run_browser_agent(
     return final
 
 
+# ============================================================================
+# RESILIENT BROWSER AGENT (verify -> roll back -> retry -> ask)
+# ============================================================================
+async def _fresh_tab():
+    """Open a clean tab for a from-scratch retry and make it the active page.
+
+    The previous tab is left open: it may hold something the user cares about.
+    """
+    context = manager.context
+    if context is None:
+        raise RuntimeError("The browser window is not open.")
+    page = await context.new_page()
+    manager.page = page
+    try:
+        await page.bring_to_front()
+    except Exception:
+        pass
+    return page
+
+
+def _make_resilient_agent(
+    websocket: WebSocket, session_id: str, model: str, thinking_model: bool
+) -> ResilientAgent:
+    async def emit(tool: str, label: str) -> None:
+        if tool == "decision":
+            await _emit_decision(websocket, session_id, label)
+            return
+        await _emit_action(websocket, session_id, tool, {}, label)
+
+    async def llm(system: str, user: str) -> str:
+        # This is only a fallback after deterministic tactics. An unresponsive
+        # local model should not monopolise the shared browser lock for the
+        # five-minute HTTP default; the loop will preserve its checkpoint and
+        # report the concrete blocker instead.
+        data = await asyncio.wait_for(
+            ollama_chat_once(
+                model,
+                [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                json_mode=True,
+                num_predict=90,
+                # One short JSON object per decision: thinking only costs CPU time.
+                think=False if thinking_model else None,
+            ),
+            timeout=8.0,
+        )
+        return str((data.get("message") or {}).get("content") or "")
+
+    driver = PlaywrightDriver(
+        get_page=_focused_page,
+        new_tab=_fresh_tab,
+        search_fn=_search_within_site,
+        dismiss_fn=_dismiss_consent,
+    )
+    return ResilientAgent(
+        driver,
+        emit=emit,
+        llm=llm,
+        parse=lambda text: _travel_plan(text) or parse_instruction(text),
+        home=_platform_home,
+        site_guard=lambda url, text: _unrequested_site_error(
+            "open_url", {"url": url}, text
+        ),
+    )
+
+
+def _finish_agent_result(session_id: str, result) -> str:
+    """Keep a paused task (a question for the user) so the next reply resumes it."""
+    if result.status == "ask" and result.pending is not None:
+        store_pending(session_id, result.pending)
+    print(
+        f"[Agent] {result.status} steps={result.steps} llm_calls={result.llm_calls}",
+        flush=True,
+    )
+    return result.message
+
+
+async def run_browser_agent(
+    websocket: WebSocket,
+    session_id: str,
+    model: str,
+    thinking_model: bool,
+    instruction: Optional[str] = None,
+    plan: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Entry point used by the graph's agent lane and by compound follow-ups."""
+    # Price comparison still relies on the old agent's domain prompt. Travel now
+    # runs on the resilient loop: the planner's deep link does the search and the
+    # loop verifies the results page, sorts, and reports what is on screen.
+    legacy_lane = str((plan or {}).get("action") or "") in ("compare_prices",)
+    if legacy_lane or os.getenv("BROWZY_LEGACY_AGENT", "").strip() == "1":
+        return await run_browser_agent_legacy(
+            websocket, session_id, model, thinking_model, instruction=instruction
+        )
+
+    # Flight searches have a small, fixed contract (route, date, passengers).
+    # Do not send those controls through the general agent: Google Flights
+    # re-renders its DOM after each field and makes generic element IDs stale.
+    # The specialised path also refuses to continue if the browser lands away
+    # from Google Flights, so a redirect cannot silently become a wrong-site
+    # search.
+    plan = dict(plan or {})
+    if (
+        plan.get("action") == "travel"
+        and str(plan.get("platform") or "").lower() == "google_flights"
+        and plan.get("origin")
+        and plan.get("destination")
+        and plan.get("travel_date")
+        and plan.get("trip_type") in ("one_way", "round_trip")
+    ):
+        page = await _focused_page()
+        if page is None:
+            return "The browser window is not open."
+
+        async def flight_status(label: str) -> None:
+            await _emit_action(
+                websocket, session_id, "plan", {}, label
+            )
+
+        async def flight_llm_recover(target_page: Any, step_goal: str) -> bool:
+            """Fast per-step LLM fallback when a Playwright selector misses."""
+            try:
+                obs = await observe_page(target_page)
+                elements = (obs.get("elements") or [])[:45]
+                if not elements:
+                    return False
+                compact = [
+                    {
+                        "id": el.get("id"),
+                        "tag": el.get("tag"),
+                        "role": el.get("role"),
+                        "name": (el.get("name") or el.get("text") or el.get("label") or "")[:80],
+                    }
+                    for el in elements
+                    if el.get("id")
+                ]
+                prompt = (
+                    f"Goal: {step_goal}\n"
+                    f"Visible interactive elements: {json.dumps(compact, ensure_ascii=False)}\n"
+                    'Return ONLY JSON: {"id": "<element id to click>"} or {"id": null} if none matches.'
+                )
+                resp = await ollama_chat_once(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": "Pick the single best element id to click. Output JSON only."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    thinking_model=True,
+                    json_mode=True,
+                    num_predict=512,
+                    think=True,
+                )
+                raw = ((resp.get("message") or {}).get("content") or "").strip()
+                picked = json.loads(raw).get("id")
+                if not picked:
+                    return False
+                loc = target_page.locator(f'[data-bz-id="{picked}"]').first
+                await _user_pause()
+                await loc.scroll_into_view_if_needed(timeout=1_500)
+                await loc.click(timeout=3_000)
+                await target_page.wait_for_timeout(1_500)
+                return True
+            except Exception as exc:
+                print(f"[Flight] llm_recover failed: {exc}", flush=True)
+                return False
+
+        _PAYMENT_BLOCK_RE = re.compile(
+            r"\b(?:pay\s+now|place\s+order|complete\s+payment|proceed\s+to\s+pay|"
+            r"make\s+payment|pay\s+₹|pay\s+rs|upi|credit\s+card|debit\s+card|net\s*banking)\b",
+            re.IGNORECASE,
+        )
+
+        async def flight_adaptive_booking(
+            target_page: Any, flight_plan: Dict[str, Any], emit_fn: Optional[Any]
+        ) -> Optional[str]:
+            """Self-correcting LLM loop for airline booking pages (stops before payment)."""
+            tried_ids: set[str] = set()
+            autofilled = False
+            origin = str(flight_plan.get("origin") or "")
+            destination = str(flight_plan.get("destination") or "")
+            travel_date = str(flight_plan.get("travel_date") or "")
+
+            for _ in range(6):
+                await _user_pause()
+                if not autofilled:
+                    try:
+                        scan = await forms.scan_page(target_page)
+                        if scan.get("fields"):
+                            await forms.autofill(target_page)
+                            autofilled = True
+                            if emit_fn:
+                                await emit_fn("Autofilled passenger details from your profile")
+                    except Exception:
+                        pass
+
+                try:
+                    before_url = str(target_page.url or "")
+                    before_fp = await _page_fingerprint(target_page)
+                    obs = await observe_page(target_page)
+                    elements = [
+                        el for el in (obs.get("elements") or [])[:50]
+                        if el.get("id") and el.get("id") not in tried_ids
+                    ]
+                    if not elements:
+                        break
+                    compact = [
+                        {
+                            "id": el.get("id"),
+                            "tag": el.get("tag"),
+                            "role": el.get("role"),
+                            "name": (el.get("name") or el.get("text") or el.get("label") or "")[:80],
+                        }
+                        for el in elements
+                    ]
+                    prompt = (
+                        f"Task: Advance the {origin} -> {destination} ({travel_date}) flight booking.\n"
+                        "Rules:\n"
+                        "- Pick the lowest/Lite/base fare if fare options are shown.\n"
+                        "- Otherwise click Next, Confirm & Proceed, or Continue to advance.\n"
+                        "- NEVER click any Pay / Checkout / Submit Payment button; return action='stop' instead.\n"
+                        f"Tried (avoid): {sorted(tried_ids)}\n"
+                        f"Elements: {json.dumps(compact, ensure_ascii=False)}\n"
+                        'Return ONLY JSON: {"action":"click"|"stop","id":"<id or null>","reason":"<short>"}'
+                    )
+                    resp = await ollama_chat_once(
+                        model=model,
+                        messages=[
+                            {"role": "system", "content": "Decide the next safe booking step. Output JSON only."},
+                            {"role": "user", "content": prompt},
+                        ],
+                        thinking_model=True,
+                        json_mode=True,
+                        num_predict=512,
+                        think=True,
+                    )
+                    raw = ((resp.get("message") or {}).get("content") or "").strip()
+                    decision = json.loads(raw)
+                    if decision.get("action") == "stop" or not decision.get("id"):
+                        return (
+                            f"✈️ Reached the **Human Interruption Checkpoint** for "
+                            f"{origin} → {destination} ({travel_date}).\n\n"
+                            "Please review the details in the browser and complete payment yourself.\n\n"
+                            f"Current page: {target_page.url}"
+                        )
+                    picked = str(decision["id"])
+                    chosen_el = next((e for e in elements if e.get("id") == picked), {})
+                    chosen_text = f"{chosen_el.get('name') or ''} {chosen_el.get('text') or ''} {chosen_el.get('label') or ''}"
+                    if _PAYMENT_BLOCK_RE.search(chosen_text):
+                        return (
+                            f"✈️ Stopped before payment for {origin} → {destination} ({travel_date}).\n\n"
+                            "Please review and complete payment yourself in the browser.\n\n"
+                            f"Current page: {target_page.url}"
+                        )
+                    if emit_fn:
+                        await emit_fn(f"Booking step: {(chosen_text or picked).strip()[:50]}")
+                    pages_before = len(target_page.context.pages)
+                    loc = target_page.locator(f'[data-bz-id="{picked}"]').first
+                    await loc.scroll_into_view_if_needed(timeout=1_500)
+                    await loc.click(timeout=3_000)
+                    await target_page.wait_for_timeout(1_500)
+                    # Follow newly opened airline tab if clicking Continue spawned one.
+                    if len(target_page.context.pages) > pages_before:
+                        target_page = target_page.context.pages[-1]
+                        try:
+                            await target_page.wait_for_load_state("domcontentloaded", timeout=5_000)
+                        except Exception:
+                            pass
+                        tried_ids.clear()
+                        continue
+                    after_url = str(target_page.url or "")
+                    after_fp = await _page_fingerprint(target_page)
+                    if after_url == before_url and after_fp == before_fp:
+                        tried_ids.add(picked)
+                        try:
+                            await target_page.keyboard.press("Escape")
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    print(f"[Flight] adaptive_booking step failed: {exc}", flush=True)
+                    break
+            return None
+
+        try:
+            return await run_google_flights_search(
+                page, plan, emit=flight_status,
+                llm_recover_fn=flight_llm_recover,
+                adaptive_book_fn=flight_adaptive_booking,
+            )
+        except FlightSearchError as exc:
+            await _emit_decision(websocket, session_id, f"Stopped: {exc}")
+            origin = str(plan.get("origin") or "")
+            destination = str(plan.get("destination") or "")
+            travel_date = str(plan.get("travel_date") or "")
+            trip_label = (
+                "round trip" if plan.get("trip_type") == "round_trip" else "one way"
+            )
+            repeat = (
+                f"{trip_label} flights from {origin} to {destination} "
+                f"on {travel_date}"
+            )
+            if plan.get("trip_type") == "round_trip" and plan.get("return_date"):
+                repeat += f" returning {plan['return_date']}"
+            if plan.get("time_preference"):
+                repeat += f" {plan['time_preference']}"
+
+            # Step 5 (flowchart): Past date / invalid date / no flights found —
+            # ask the user for a follow-up with quick alternatives so the next
+            # reply updates the date and continues from the current task/page.
+            if exc.reason in ("no_flights", "past_date", "bad_date", "bad_return_date", "return_before_departure"):
+                from datetime import date as _date, timedelta as _timedelta
+                today = _date.today()
+                try:
+                    parsed_base = _date.fromisoformat(travel_date)
+                except (ValueError, TypeError):
+                    parsed_base = today
+                base = parsed_base if parsed_base >= today else today
+                base_no_date = re.sub(r"\s+on\s+\d{4}-\d{2}-\d{2}", "", repeat).strip()
+                if exc.reason in ("bad_return_date", "return_before_departure"):
+                    alt_options: List[Dict[str, str]] = [
+                        {
+                            "label": f"{days} days after ({(base + _timedelta(days=days)).strftime('%d %b')})",
+                            "value": f"returning {(base + _timedelta(days=days)).isoformat()}",
+                        }
+                        for days in (2, 4, 7)
+                    ]
+                    _store_travel_clarification(session_id, repeat, "return_date")
+                    _set_choices(session_id, alt_options)
+                    return (
+                        f"{exc}\n\n"
+                        "Pick a new return date below or type one, and I'll continue from here."
+                    )
+                alt_options = [
+                    {
+                        "label": f"{(base + _timedelta(days=days)).strftime('%d %b')} (+{days}d)",
+                        "value": (base + _timedelta(days=days)).isoformat(),
+                    }
+                    for days in (1, 2, 3)
+                ]
+                if exc.reason == "no_flights":
+                    alt_options.append(
+                        {"label": "Check Skyscanner", "value": repeat + " on skyscanner"}
+                    )
+                    headline = f"No flights were found for **{origin} → {destination}** on {travel_date}."
+                else:
+                    headline = str(exc)
+                _store_travel_clarification(session_id, base_no_date, "date")
+                _set_choices(session_id, alt_options)
+                return (
+                    f"{headline}\n\n"
+                    "Pick a new date below or type one — I'll keep your route and continue from the current step."
+                )
+
+            options: List[Dict[str, str]] = [
+                {"label": "Try again", "value": repeat},
+                {"label": "Check Skyscanner", "value": repeat + " on skyscanner"},
+            ]
+            if plan.get("trip_type") == "round_trip":
+                options.insert(1, {"label": "One way instead", "value": f"{repeat} one way"})
+            else:
+                options.insert(
+                    1,
+                    {"label": "Round trip instead", "value": f"round trip flights from {origin} to {destination} on {travel_date}"},
+                )
+            if exc.reason == "missing_return_date":
+                options = [
+                    {"label": "One way instead", "value": f"{repeat} one way"},
+                ]
+            _set_choices(session_id, options)
+            return (
+                f"I couldn't finish the Google Flights search: {exc}\n\n"
+                "Do you want to try again, switch trip type, or check another site?"
+            )
+
+    history = get_session_messages(session_id)
+    user_text = next(
+        (str(m.get("content") or "") for m in reversed(history) if m.get("role") == "user"),
+        "",
+    )
+    if _is_affirmation(user_text):
+        offer = next(
+            (
+                str(m.get("content") or "")
+                for m in reversed(history)
+                if m.get("role") == "assistant" and _is_browser_offer(str(m.get("content") or ""))
+            ),
+            "",
+        )
+        if offer:
+            user_text = offer
+
+    if instruction and not plan.get("followup"):
+        plan["followup"] = instruction
+    agent = _make_resilient_agent(websocket, session_id, model, thinking_model)
+    result = await agent.run(user_text, plan or None)
+    return _finish_agent_result(session_id, result)
+
+
+def _is_new_task(pending: PendingTask, text: str) -> bool:
+    """A reply to a paused task is guidance, unless it is clearly a fresh command."""
+    if pending.kind in ("human", "location"):
+        return False
+    plan = parse_instruction(text) or {}
+    platform = str(plan.get("platform") or "").lower()
+    if platform and not re.search(rf"\b{re.escape(platform)}\b", text, re.IGNORECASE):
+        platform = ""  # parser default (e.g. google for a bare "search X")
+    token = pending.contract.site_token
+    other_site = bool(platform) and (not token or token not in platform)
+    return other_site and (
+        bool(plan.get("query")) or plan.get("action") in ("play_first_video", "play")
+    )
+
+
+async def run_resume_task(
+    websocket: WebSocket,
+    session_id: str,
+    model: str,
+    thinking_model: bool,
+    text: str,
+) -> str:
+    pending = take_pending(session_id)
+    if pending is None:
+        raise RuntimeError("There is no paused task to continue.")
+    agent = _make_resilient_agent(websocket, session_id, model, thinking_model)
+    result = await agent.resume(pending, text)
+    return _finish_agent_result(session_id, result)
+
+
 async def stream_text(websocket: WebSocket, session_id: str, text: str) -> None:
     for index in range(0, len(text), 48):
         await manager.send_personal(websocket, {
@@ -3214,11 +4445,22 @@ def _ordered_fields(fields: Dict[str, str]) -> Dict[str, str]:
 @app.get("/api/profile")
 async def api_profile():
     fields = forms.load_profile()
+    page = await _focused_page()
+    if page is not None:
+        try:
+            scan = await forms.scan_page(page)
+            collected = scan.get("fields") or []
+            detected = any(not forms.is_blocked(field) for field in collected)
+        except Exception:
+            detected = False
+        sources = forms.reconcile_form_sources(page.url, detected)
+    else:
+        sources = forms.reconcile_form_sources(None, False)
     return {
         "ok": True,
         "has_data": bool(fields),
         "fields": _ordered_fields(fields),
-        "sources": forms.load_sources(),
+        "sources": sources,
         "schema": forms.PROFILE_SCHEMA,
     }
 
@@ -3280,6 +4522,9 @@ async def api_profile_upload(file: UploadFile = File(...)):
             "file": filename,
             "kind": info["kind"],
             "fields": len(fields),
+            # Field provenance allows removing one uploaded document without
+            # deleting data that another uploaded document still provides.
+            "values": fields,
             "chars": len(text),
             "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
@@ -3306,6 +4551,43 @@ async def api_profile_upload(file: UploadFile = File(...)):
 async def api_profile_clear():
     forms.save_profile({}, sources=[])
     return {"ok": True, "fields": {}, "sources": []}
+
+
+@app.delete("/api/profile/source")
+async def api_profile_source_delete(payload: Dict[str, Any]):
+    """Remove one source and values that came only from that source."""
+    filename = str(payload.get("file") or "").strip()
+    if not filename:
+        raise HTTPException(status_code=400, detail="A source file is required.")
+    sources = forms.load_sources()
+    selected = next((source for source in sources if source.get("file") == filename), None)
+    if selected is None:
+        raise HTTPException(status_code=404, detail="That document is no longer in the vault.")
+    values = selected.get("values")
+    if not isinstance(values, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="This older upload has no field provenance. Delete its individual fields instead.",
+        )
+    remaining = [source for source in sources if source is not selected]
+    fields = forms.load_profile()
+    removed = 0
+    for key, value in values.items():
+        supplied_elsewhere = any(
+            isinstance(source.get("values"), dict)
+            and source["values"].get(key) == value
+            for source in remaining
+        )
+        if fields.get(key) == value and not supplied_elsewhere:
+            fields.pop(key, None)
+            removed += 1
+    forms.save_profile(fields, sources=remaining)
+    return {
+        "ok": True,
+        "removed": removed,
+        "fields": _ordered_fields(fields),
+        "sources": remaining,
+    }
 
 
 @app.post("/api/profile/field")
@@ -3338,15 +4620,20 @@ async def api_form_status():
 
 
 async def _get_form_status():
-    page = _active_page()
+    page = await _focused_page()
     if page is None:
+        forms.reconcile_form_sources(None, False)
         return {"ok": False, "has_form": False, "fields": 0, "reason": "Browser is not open."}
 
     try:
-        collected = await forms.collect_fields(page)
+        scan = await forms.scan_page(page)
     except Exception as exc:
+        forms.reconcile_form_sources(None, False)
         return {"ok": False, "has_form": False, "fields": 0, "reason": str(exc)}
 
+    collected = scan.get("fields") or []
+    detected = any(not forms.is_blocked(field) for field in collected)
+    sources = forms.reconcile_form_sources(page.url, detected)
     fillable = [
         field
         for field in collected
@@ -3358,7 +4645,13 @@ async def _get_form_status():
         "has_form": bool(fillable),
         "fields": len(fillable),
         "total": len(usable),
+        # Raw inputs Browzy saw, including ones it will never fill (search,
+        # coupon, OTP, file uploads). Lets the panel say "form found but nothing
+        # fillable" instead of the misleading "No form found".
+        "inputs": len(collected),
+        "frames": int(scan.get("frames") or 1),
         "has_data": forms.has_data(),
+        "sources": sources,
         "url": page.url,
     }
 
@@ -3378,7 +4671,7 @@ async def api_form_learn():
 
 
 async def _learn_form_values():
-    page = _active_page()
+    page = await _focused_page()
     if page is None:
         return {"ok": False, "learned": 0, "keys": [], "reason": "Browser is not open."}
     return await forms.learn_from_page(page, stable_only=True)
@@ -3397,7 +4690,8 @@ async def api_form_fill():
         )
 
     async def fill_current_page():
-        page = _active_page()
+        # Fill the tab the user is looking at, not a stale background tab.
+        page = await _focused_page()
         if page is None:
             raise HTTPException(status_code=409, detail="The browser window is not open.")
         return await forms.autofill(page)
@@ -3408,7 +4702,8 @@ async def api_form_fill():
         fill_current_page,
     )
     print(
-        f"[Forms] panel fill: total={result.get('total')} filled={result.get('filled')}",
+        f"[Forms] panel fill: total={result.get('total')} "
+        f"frames={result.get('frames')} filled={result.get('filled')}",
         flush=True,
     )
     return result
@@ -3503,7 +4798,12 @@ async def websocket_endpoint(websocket: WebSocket):
                     "message": "Invalid JSON",
                 })
                 continue
-            await handle_message(websocket, message)
+            # A browser task can take several seconds. Handle chat work in the
+            # background so a later Stop request is received immediately.
+            if message.get("type") == "chat":
+                asyncio.create_task(handle_message(websocket, message))
+            else:
+                await handle_message(websocket, message)
     except WebSocketDisconnect:
         manager.disconnect(websocket)
     except Exception as exc:
@@ -3593,6 +4893,15 @@ async def handle_message(websocket: WebSocket, message: dict) -> None:
     elif msg_type == "chat":
         await _handle_chat(websocket, message)
 
+    elif msg_type == "stop_task":
+        stopped = await task_runtime.stop_active()
+        if stopped is None:
+            await manager.send_personal(websocket, {
+                "type": "stopped",
+                "session_id": str(message.get("session_id") or ""),
+                "message": "There is no browser task running.",
+            })
+
     elif msg_type == "log":
         text = message.get("text", "")
         print(f"[LOG] {text}", flush=True)
@@ -3613,16 +4922,56 @@ async def _handle_chat(websocket: WebSocket, message: dict) -> None:
         await manager.send_personal(websocket, {"type": "error", "message": "Empty message"})
         return
 
-    intent = classify_intent(text)
+    # A paused task (the agent asked a question, or is waiting on a human step)
+    # takes the next message as its answer instead of starting a new task.
+    pending = peek_pending(session_id)
+    # A one-click answer to a flight clarification belongs to the previous
+    # request, not to a new task, so fold it back in before classification.
+    clarify_entry = _take_travel_clarification(session_id)
+    routing_text = text
+    clarify_cancelled = bool(
+        clarify_entry is not None and CANCEL_RE.match(text)
+    )
+    if clarify_entry is not None and not clarify_cancelled:
+        merged = _merge_travel_clarification(clarify_entry, text)
+        if merged:
+            routing_text = merged
+
+    resume_mode = False
+    intent: str
+    if clarify_cancelled:
+        intent = "cancel"
+    elif pending is not None and CANCEL_RE.match(text):
+        clear_pending(session_id)
+        intent = "cancel"
+    elif pending is not None and not _is_new_task(pending, text):
+        resume_mode = True
+        intent = "browser"
+    else:
+        if pending is not None:
+            clear_pending(session_id)
+        intent = classify_intent(routing_text)
+    # Accepting an offer Browzy just made ("yes" after "want me to search
+    # LinkedIn?") must continue the browser task, not start a dead chat turn.
+    if intent == "chat" and _is_affirmation(text):
+        history = get_session_messages(session_id)
+        last_assistant = next(
+            (str(m.get("content") or "") for m in reversed(history)
+             if m.get("role") == "assistant"),
+            "",
+        )
+        if _is_browser_offer(last_assistant):
+            intent = "browser"
     action_mode = intent == "browser"
     summary_mode = intent == "summarize"
     fill_mode = intent == "fill_request"
+    cancel_mode = intent == "cancel"
 
     models = manager.models or await get_ollama_models()
     if models is not None:
         manager.models = models
     # Deterministic browser commands and manual-fill guidance need no model.
-    if not models and not (action_mode or fill_mode):
+    if not models and not (action_mode or fill_mode or cancel_mode):
         manager.ollama_online = False if models is not None else manager.ollama_online
         await manager.send_personal(websocket, {
             "type": "ollama_error",
@@ -3652,8 +5001,20 @@ async def _handle_chat(websocket: WebSocket, message: dict) -> None:
         "session_id": session_id,
     })
 
+    # Show control-word corrections instead of silently changing the request.
+    if action_mode:
+        _, fixes = textfix.normalize_typos(routing_text)
+        for original, fixed in fixes[:3]:
+            await _emit_decision(
+                websocket, session_id,
+                f"Reading \u201c{original}\u201d as \u201c{fixed}\u201d",
+            )
+
     try:
-        if fill_mode:
+        if cancel_mode:
+            answer = "Okay, I dropped that task. Tell me what you'd like next."
+            await stream_text(websocket, session_id, answer)
+        elif fill_mode:
             answer = (
                 "Form filling only happens when you press \u201cFill this form\u201d "
                 "in the Your Data tab.\n\n"
@@ -3663,16 +5024,48 @@ async def _handle_chat(websocket: WebSocket, message: dict) -> None:
             )
             await stream_text(websocket, session_id, answer)
         elif action_mode:
-            answer = await run_browser_task(
-                task_id,
-                text,
-                lambda: run_action_graph(
-                    websocket, session_id, text, model, thinking_model
-                ),
-                websocket,
-                session_id,
-            )
-            await stream_text(websocket, session_id, answer)
+            clarification = _flight_clarification(routing_text)
+            if clarification is not None:
+                # Ask once, with one-click answers. The partial request is kept
+                # so the next turn continues it instead of starting over.
+                _store_travel_clarification(
+                    session_id, routing_text, clarification["missing"]
+                )
+                _set_choices(session_id, clarification["choices"])
+                await _emit_decision(
+                    websocket, session_id,
+                    "I need one detail before searching.",
+                )
+                answer = clarification["question"]
+                await stream_text(websocket, session_id, answer)
+            else:
+                travel_plan = _travel_plan(routing_text) or {}
+                if (
+                    travel_plan.get("action") == "travel"
+                    and travel_plan.get("origin")
+                    and travel_plan.get("destination")
+                    and travel_plan.get("travel_date")
+                    and travel_plan.get("trip_type_explicit")
+                ):
+                    await _emit_decision(
+                        websocket,
+                        session_id,
+                        "Requirements complete: route, date and trip type verified. Starting the live search.",
+                    )
+                answer = await run_browser_task(
+                    task_id,
+                    routing_text,
+                    lambda: (
+                        run_resume_task(websocket, session_id, model, thinking_model, text)
+                        if resume_mode
+                        else run_action_graph(
+                            websocket, session_id, routing_text, model, thinking_model
+                        )
+                    ),
+                    websocket,
+                    session_id,
+                )
+                await stream_text(websocket, session_id, answer)
         elif summary_mode:
             await manager.send_personal(websocket, {
                 "type": "action",
@@ -3708,8 +5101,18 @@ async def _handle_chat(websocket: WebSocket, message: dict) -> None:
             answer = await stream_ollama_chat(websocket, session_id, model, thinking_model)
             if not answer.strip():
                 raise RuntimeError("The model returned an empty response.")
+    except asyncio.CancelledError:
+        # Stop is intentional. The task runtime has already published its
+        # stopped state; leave the browser and any manual page changes intact.
+        await manager.send_personal(websocket, {
+            "type": "stopped",
+            "session_id": session_id,
+            "message": "Stopped the current browser task.",
+        })
+        return
     except Exception as exc:
         print(f"[Chat] {exc}", flush=True)
+        _pop_choices(session_id)
         await manager.send_personal(websocket, {
             "type": "ollama_error",
             "message": f"Could not get an answer from {model}.\n\n{exc}",
@@ -3721,7 +5124,18 @@ async def _handle_chat(websocket: WebSocket, message: dict) -> None:
         })
         return
 
-    save_message(session_id, "assistant", answer, model=model)
+    # Chips are sent after the answer text so the panel can attach them to the
+    # message that asked the question, and saved with it for history reloads.
+    options = _pop_choices(session_id)
+    if options:
+        await _send_choices(websocket, session_id, options)
+    save_message(
+        session_id,
+        "assistant",
+        answer,
+        model=model,
+        metadata={"choices": options} if options else None,
+    )
     await manager.send_personal(websocket, {
         "type": "done",
         "session_id": session_id,
