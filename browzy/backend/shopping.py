@@ -18,6 +18,7 @@ PRICE_RE = re.compile(
     re.IGNORECASE,
 )
 NUMBER_RE = re.compile(r"\d[\d.,]*")
+_CURRENCY_SPLIT_RE = re.compile(r"[₹$€£¥]|Rs\.?|INR|USD|EUR|GBP", re.IGNORECASE)
 
 SEARCH_URLS = {
     "amazon": "https://www.amazon.com/s?k={q}",
@@ -115,26 +116,40 @@ def parse_price(raw: Any) -> Optional[float]:
     text = str(raw)
 
     values: List[float] = []
+    discounted: List[float] = []
     for match in PRICE_RE.finditer(text):
         # Look only at the text before the next price; a card reads
         # "₹69,999 ₹79,999 12% off", so the "%" belongs to the second number.
         before = text[max(0, match.start() - 24): match.start()].lower()
         if re.search(r"(emi|month|/mo|per month)\b", before):
             continue
-        tail = text[match.end(): match.end() + 20]
-        tail = re.split(r"[₹$€£¥]|Rs\.?|INR|USD|EUR|GBP", tail, maxsplit=1)[0].lower()
-        if re.search(r"(off\b|%|month|/mo|emi|save)", tail):
-            continue
         digits = NUMBER_RE.search(match.group(0))
         if not digits:
             continue
         value = _to_number(digits.group(0))
-        if value is not None:
-            values.append(value)
+        if value is None:
+            continue
+        tail = text[match.end(): match.end() + 20]
+        tail = _CURRENCY_SPLIT_RE.split(tail, maxsplit=1)[0].lower()
+        if re.search(r"(month|/mo|emi)", tail):
+            continue
+        if re.search(r"(off\b|%|save)", tail):
+            # The price before a discount note is usually the struck-through
+            # MRP, but cards with a single "₹1,499 11% off" price are common
+            # too, so keep it only as a fallback when nothing else parses.
+            discounted.append(value)
+            continue
+        values.append(value)
+
+    if not values and discounted:
+        values = discounted
 
     if not values and not PRICE_RE.search(text):
-        # No currency at all: only accept a plausible plain price. This keeps
-        # rating counts ("19 product ratings") out of the results.
+        # No currency at all: only accept a plausible plain price. Rating and
+        # review counts ("1,234 product ratings") are large enough to pass the
+        # >=100 filter, so reject those cards explicitly.
+        if re.search(r"\b(?:ratings?|reviews?|stars?|out of 5)\b", text, re.IGNORECASE):
+            return None
         for token in NUMBER_RE.findall(text):
             value = _to_number(token)
             if value is not None and value >= 100:
@@ -202,8 +217,21 @@ def matches_query(title: str, query: str) -> bool:
     specific_words = [word for word in words if word not in GENERIC_QUERY_WORDS]
     numbers = [t for t in tokens if t.isdigit()]
 
+    # "128 GB" in a title and "128GB" in a query describe the same variant.
+    spec_title = re.sub(r"\b(\d+)\s+(gb|tb|mb)\b", r"\1\2", lowered)
+
     def contains_word(word: str) -> bool:
-        return word in lowered or (word.endswith("s") and word[:-1] in lowered)
+        if re.fullmatch(r"\d+(?:gb|tb|mb)", word):
+            return bool(
+                re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", spec_title)
+            )
+        candidates = {word}
+        if word.endswith("s") and len(word) > 3:
+            candidates.add(word[:-1])
+        return any(
+            re.search(rf"(?<![a-z0-9]){re.escape(candidate)}s?(?![a-z0-9])", lowered)
+            for candidate in candidates
+        )
 
     # Generic terms such as "phones" are useful category filters, but named
     # products/brands must all match; "iPhone" must never return a realme card.
