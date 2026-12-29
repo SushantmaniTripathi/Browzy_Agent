@@ -1,5 +1,5 @@
 # Browzy
-Browzy is a Chromium based Browser with built in extension with a FastAPI backend Runs on local Models
+Browzy is a Chromium extension with a FastAPI backend and optional local Ollama
 integration.
 
 ## Browser task architecture
@@ -37,9 +37,8 @@ The backend listens on <http://localhost:8764>. Its health endpoint is
 
 ## Configuration
 
-Copy `browzy/.env.example` to `browzy/.env` and add a speech-to-text API key
-when voice input is needed. The `.env` file is local-only and is ignored by
-Git.
+Voice input is optional. To use a hosted speech-to-text provider, configure its
+API key in `browzy/.env`. Keep this file local; it is ignored by Git.
 
 For local chat, install Ollama and pull a supported model, for example:
 
@@ -55,8 +54,6 @@ browzy/
                  observation, semantic interactions, and Python services
   extension/     Chromium extension assets
   models/        Ollama Modelfile
-runtime/
-  chrome/        Bundled Chromium runtime files
 scripts/         Windows setup and run helpers
-venv/            Local Python virtual environment (ignored)
+tests/           Standalone behavior tests
 ```
