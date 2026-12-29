@@ -31,11 +31,15 @@ def get_db_path() -> Path:
 
 @contextmanager
 def get_db():
-    """Context manager for database connections."""
+    """Context manager for database connections with foreign keys enabled."""
     conn = sqlite3.connect(get_db_path())
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -295,15 +299,28 @@ def get_vault_profiles() -> List[Dict[str, Any]]:
 
 
 def save_vault_field(profile_id: str, field_name: str, encrypted_value: str, field_type: str = None):
-    """Save a vault field."""
+    """Insert or update one vault field.
+
+    The table has no schema-level UNIQUE(profile_id, field_name) constraint, so
+    an explicit lookup is used instead of an ON CONFLICT upsert.
+    """
     with get_db() as conn:
-        conn.execute("""
-            INSERT INTO vault_fields (profile_id, field_name, encrypted_value, field_type)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(profile_id, field_name) DO UPDATE SET
-                encrypted_value = excluded.encrypted_value,
-                field_type = excluded.field_type
-        """, (profile_id, field_name, encrypted_value, field_type))
+        existing = conn.execute(
+            "SELECT id FROM vault_fields WHERE profile_id = ? AND field_name = ? "
+            "ORDER BY id LIMIT 1",
+            (profile_id, field_name),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE vault_fields SET encrypted_value = ?, field_type = ? WHERE id = ?",
+                (encrypted_value, field_type, existing["id"]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO vault_fields (profile_id, field_name, encrypted_value, field_type) "
+                "VALUES (?, ?, ?, ?)",
+                (profile_id, field_name, encrypted_value, field_type),
+            )
         conn.commit()
 
 
@@ -318,8 +335,13 @@ def get_vault_fields(profile_id: str) -> List[Dict[str, Any]]:
 
 
 def delete_vault_profile(profile_id: str):
-    """Delete a vault profile and all its fields."""
+    """Delete a vault profile, its fields and detach its documents in one transaction."""
     with get_db() as conn:
+        conn.execute("DELETE FROM vault_fields WHERE profile_id = ?", (profile_id,))
+        conn.execute(
+            "UPDATE vault_documents SET profile_id = NULL WHERE profile_id = ?",
+            (profile_id,),
+        )
         conn.execute("DELETE FROM vault_profiles WHERE id = ?", (profile_id,))
         conn.commit()
 

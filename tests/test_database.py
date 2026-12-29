@@ -170,6 +170,44 @@ def test_get_db_path_creates_parent_directory():
             db.DB_PATH = original
 
 
+def test_foreign_keys_are_enabled_on_every_connection():
+    with fresh_db() as database:
+        with database.get_db() as conn:
+            assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+
+def test_save_vault_field_inserts_and_updates_by_name():
+    with fresh_db() as database:
+        database.save_vault_profile("p1", "Personal")
+        database.save_vault_field("p1", "full_name", "enc-1", "text")
+        database.save_vault_field("p1", "email", "enc-2", "email")
+        database.save_vault_field("p1", "full_name", "enc-3", "text")
+        fields = {f["field_name"]: f for f in database.get_vault_fields("p1")}
+        assert set(fields) == {"full_name", "email"}
+        assert fields["full_name"]["encrypted_value"] == "enc-3"
+        assert fields["email"]["encrypted_value"] == "enc-2"
+
+
+def test_delete_vault_profile_removes_fields_and_detaches_documents():
+    with fresh_db() as database:
+        database.save_vault_profile("p1", "Personal")
+        database.save_vault_field("p1", "full_name", "enc-1", "text")
+        with database.get_db() as conn:
+            conn.execute(
+                "INSERT INTO vault_documents (id, profile_id, filename, encrypted_content) "
+                "VALUES (?, ?, ?, ?)",
+                ("doc-1", "p1", "resume.pdf", "ciphertext"),
+            )
+            conn.commit()
+        database.delete_vault_profile("p1")
+        assert database.get_vault_fields("p1") == []
+        with database.get_db() as conn:
+            row = conn.execute(
+                "SELECT profile_id FROM vault_documents WHERE id = ?", ("doc-1",)
+            ).fetchone()
+        assert row is not None and row["profile_id"] is None
+
+
 def test_vault_profiles_save_update_and_delete():
     with fresh_db() as database:
         database.save_vault_profile("p1", "Personal")
