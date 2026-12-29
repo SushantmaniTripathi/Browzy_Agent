@@ -27,6 +27,7 @@ class FakePage:
         self.url = "https://example.com/page"
         self.clicks = []
         self.evaluated_scripts = []
+        self.title_error = None
 
     async def evaluate(self, script):
         self.evaluated_scripts.append(script)
@@ -35,6 +36,8 @@ class FakePage:
         return self.evaluate_result
 
     async def title(self):
+        if self.title_error is not None:
+            raise self.title_error
         return "Example Title"
 
     def _matching(self, predicate):
@@ -237,6 +240,31 @@ def test_click_visible_control_skips_unusable_candidates():
     failed = asyncio.run(browser_interactions.click_visible_control(page, "Broken click"))
     assert failed["ok"] is False
     assert page.clicks == []
+
+
+def test_click_visible_control_reports_success_even_if_post_click_read_fails():
+    page = FakePage(
+        evaluate_result="ok",
+        controls=[
+            {
+                "role": "button",
+                "text": "Submit",
+                "visible": True,
+                "enabled": True,
+                "on_click": lambda p: setattr(
+                    p, "evaluate_error", RuntimeError("Execution context was destroyed")
+                ),
+            },
+            {"role": "button", "text": "Submit", "visible": True, "enabled": True},
+        ],
+    )
+    page.title_error = RuntimeError("navigation in progress")
+    result = asyncio.run(browser_interactions.click_visible_control(page, "Submit"))
+    assert result["ok"] is True
+    assert result["title"] == ""
+    assert result["page_state"] == ""
+    assert result["url"] == "https://example.com/page"
+    assert page.clicks == ["Submit"]
 
 
 def test_click_visible_control_rejects_empty_and_overlong_targets():

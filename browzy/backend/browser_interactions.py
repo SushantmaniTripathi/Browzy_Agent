@@ -38,17 +38,31 @@ async def click_visible_control(page, target: str) -> Dict[str, Any]:
                     continue
                 await locator.scroll_into_view_if_needed()
                 await locator.click(timeout=5000)
-                return {
-                    "ok": True,
-                    "text": cleaned,
-                    "url": page.url,
-                    "title": await page.title(),
-                    "page_state": (await page.evaluate(
-                        "document.body ? document.body.innerText : ''"
-                    ))[:1200],
-                }
             except Exception:
                 continue
+
+            # The click already landed. A navigation or closed context can make
+            # the follow-up state read fail, but the action succeeded, so never
+            # fall through and click a second candidate.
+            title = ""
+            page_state = ""
+            try:
+                title = await page.title()
+            except Exception:
+                pass
+            try:
+                page_state = (await page.evaluate(
+                    "document.body ? document.body.innerText : ''"
+                ))[:1200]
+            except Exception:
+                pass
+            return {
+                "ok": True,
+                "text": cleaned,
+                "url": page.url,
+                "title": title,
+                "page_state": page_state,
+            }
 
     return {
         "ok": False,
