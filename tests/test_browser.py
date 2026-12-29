@@ -285,6 +285,15 @@ def test_click_visible_control_rejects_empty_and_overlong_targets():
     too_long = asyncio.run(browser_interactions.click_visible_control(page, "x" * 81))
     assert too_long["ok"] is False
     assert "not a usable control name" in too_long["error"]
+
+    for value in (None, 0, []):
+        result = asyncio.run(browser_interactions.click_visible_control(page, value))
+        assert result["ok"] is False
+        assert "Tell me which control" in result["error"]
+
+    numeric = asyncio.run(browser_interactions.click_visible_control(page, 42))
+    assert numeric["ok"] is False
+    assert "42" in numeric["error"]
     assert page.clicks == []
 
 

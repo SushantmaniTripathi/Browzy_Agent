@@ -8,7 +8,7 @@ from typing import Any, Dict
 
 async def click_visible_control(page, target: str) -> Dict[str, Any]:
     """Click a visible control by its accessible or visible user-facing name."""
-    cleaned = " ".join((target or "").split()).strip(" .,!?:;\"'“”‘’")
+    cleaned = " ".join(str(target or "").split()).strip(" .,!?:;\"'“”‘’")
     if not cleaned:
         return {"ok": False, "error": "Tell me which control to click."}
     if len(cleaned) > 80:
