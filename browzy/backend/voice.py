@@ -110,15 +110,29 @@ def _normalize_language(language: Optional[str]) -> Optional[str]:
     """'auto'/'unknown'/'' -> None (auto-detect).  Otherwise a BCP-47 tag."""
     if not language:
         return None
-    value = language.strip()
-    if value.lower() in ("auto", "unknown", "none", "detect"):
+    value = language.strip().replace("_", "-")
+    if not value:
+        return None
+    lowered = value.lower()
+    if lowered in ("auto", "unknown", "none", "detect"):
         return None
     aliases = {
         "hi": "hi-IN", "hindi": "hi-IN",
         "mr": "mr-IN", "marathi": "mr-IN",
         "en": "en-IN", "english": "en-IN",
     }
-    return aliases.get(value.lower(), value)
+    if lowered in aliases:
+        return aliases[lowered]
+    parts = lowered.split("-")
+    if (
+        len(parts) == 2
+        and len(parts[0]) == 2
+        and parts[0].isalpha()
+        and len(parts[1]) == 2
+        and parts[1].isalpha()
+    ):
+        return f"{parts[0]}-{parts[1].upper()}"
+    return value
 
 
 def _iso639(tag: Optional[str]) -> Optional[str]:
@@ -163,15 +177,24 @@ def _model_for(provider: str) -> str:
     }.get(provider, "")
 
 
+_PROVIDER_KEY_VARS = {
+    "groq": "GROQ_API_KEY",
+    "sarvam": "SARVAM_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "deepgram": "DEEPGRAM_API_KEY",
+}
+
+
+def _provider_key(provider: str) -> str:
+    if provider == "groq":
+        return _groq_key()
+    return _env(_PROVIDER_KEY_VARS.get(provider, ""))
+
+
 def _missing_message(provider: Optional[str] = None) -> str:
     env_path = ENV_PATHS[0]
     if provider and provider != "local":
-        var = {
-            "groq": "GROQ_API_KEY",
-            "sarvam": "SARVAM_API_KEY",
-            "openai": "OPENAI_API_KEY",
-            "deepgram": "DEEPGRAM_API_KEY",
-        }.get(provider, "BROWZY_STT_PROVIDER")
+        var = _PROVIDER_KEY_VARS.get(provider, "BROWZY_STT_PROVIDER")
         return (
             f"Voice input is set to {provider}, but {var} is empty.\n\n"
             f"Add this line to {env_path} and restart Browzy:\n{var}=your-key"
@@ -216,17 +239,56 @@ def provider_status() -> Dict[str, Any]:
                 "BROWZY_STT_PROVIDER=local needs the faster-whisper package:\n"
                 "pip install faster-whisper"
             )
+    elif provider not in _PROVIDER_KEY_VARS:
+        status["ready"] = False
+        status["message"] = (
+            f"Unknown BROWZY_STT_PROVIDER={provider!r}. Use groq, sarvam, openai, "
+            "deepgram or local."
+        )
+    elif not _provider_key(provider):
+        status["ready"] = False
+        status["message"] = _missing_message(provider)
+    elif provider == "groq" and _provider_key(provider).startswith("xai-"):
+        status["ready"] = False
+        status["message"] = (
+            "GROQ_API_KEY looks like an xAI Grok key ('xai-...').\n\n"
+            "Browzy uses Groq (https://groq.com) for Whisper speech-to-text. "
+            "Create a free key starting with 'gsk_' at https://console.groq.com/keys."
+        )
     else:
         status["message"] = f"Transcribing with {provider} ({_model_for(provider)})."
     return status
 
 
+_NOISE_MARKER_RE = re.compile(
+    r"[\[(]\s*(?:music|applause|silence|laughter|cheering|inaudible|"
+    r"blank_audio|noise|background noise|coughing|sighing)\s*[\])]",
+    re.IGNORECASE,
+)
+_HALLUCINATION_PUNCTUATION = " .!?,;:\"'\u201c\u201d\u2018\u2019-\u2013\u2014"
+
+
+def _is_hallucination(text: str) -> bool:
+    normalized = text.lower().strip(_HALLUCINATION_PUNCTUATION)
+    if not normalized or normalized in _HALLUCINATIONS:
+        return True
+    # Whisper often loops the same filler phrase for silence ("Thank you.
+    # Thank you."). Treat a transcript made only of known filler as noise.
+    parts = [
+        part.strip(_HALLUCINATION_PUNCTUATION)
+        for part in re.split(r"[.!?]+", text.lower())
+    ]
+    parts = [part for part in parts if part]
+    return bool(parts) and all(part in _HALLUCINATIONS for part in parts)
+
+
 def _clean(text: str) -> str:
-    text = (text or "").replace("\u200b", "").replace("\ufeff", "")
+    text = _NOISE_MARKER_RE.sub(" ", text or "")
+    text = text.replace("\u200b", "").replace("\ufeff", "").replace("\u266a", "")
     text = text.replace("\r", " ").replace("\n", " ")
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"^[\-\u2013\u2014,;:]+", "", text).strip()
-    if text.lower().strip(" .!?") in _HALLUCINATIONS:
+    if _is_hallucination(text):
         return ""
     if not re.search(r"[A-Za-z\u0900-\u097F0-9]", text):
         return ""
@@ -248,6 +310,18 @@ def _error_detail(response: httpx.Response) -> str:
             if payload.get(key):
                 return str(payload[key])[:300]
     return str(payload)[:300]
+
+
+def _json_payload(response: httpx.Response, provider: str) -> Dict[str, Any]:
+    try:
+        payload = response.json()
+    except Exception as exc:
+        raise VoiceError(
+            f"{provider} returned a response Browzy could not read."
+        ) from exc
+    if not isinstance(payload, dict):
+        raise VoiceError(f"{provider} returned an unexpected response.")
+    return payload
 
 
 def _friendly(provider: str, response: httpx.Response) -> VoiceError:
@@ -299,7 +373,7 @@ async def _groq(data: bytes, filename: str, content_type: str, language: Optiona
         )
     if response.status_code != 200:
         raise _friendly("Groq", response)
-    payload = response.json()
+    payload = _json_payload(response, "Groq")
     return str(payload.get("text") or ""), None
 
 
@@ -327,7 +401,7 @@ async def _sarvam(data: bytes, filename: str, content_type: str, language: Optio
                 files={"file": (filename, data, content_type)},
             )
             if response.status_code == 200:
-                payload = response.json()
+                payload = _json_payload(response, "Sarvam")
                 return str(payload.get("transcript") or ""), payload.get("language_code")
             last = response
             if response.status_code not in (400, 404, 422):
@@ -358,7 +432,7 @@ async def _openai(data: bytes, filename: str, content_type: str, language: Optio
         )
     if response.status_code != 200:
         raise _friendly("OpenAI", response)
-    payload = response.json()
+    payload = _json_payload(response, "OpenAI")
     return str(payload.get("text") or ""), None
 
 
@@ -381,7 +455,7 @@ async def _deepgram(data: bytes, filename: str, content_type: str, language: Opt
         )
     if response.status_code != 200:
         raise _friendly("Deepgram", response)
-    payload = response.json()
+    payload = _json_payload(response, "Deepgram")
     try:
         channel = payload["results"]["channels"][0]
         return str(channel["alternatives"][0]["transcript"] or ""), channel.get("detected_language")
