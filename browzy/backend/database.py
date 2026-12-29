@@ -177,6 +177,14 @@ def save_message(session_id: str, role: str, content: str, model: str = None, ms
             "INSERT OR IGNORE INTO sessions (id, title, model) VALUES (?, ?, ?)",
             (session_id, content[:50] if role == 'user' else 'New Chat', model or '')
         )
+        if role == 'user':
+            # A session created by an opening assistant/system message still
+            # gets a meaningful title once the user says something.
+            conn.execute(
+                "UPDATE sessions SET title = ? WHERE id = ? "
+                "AND (title IS NULL OR title = '' OR title = 'New Chat')",
+                (content[:50], session_id),
+            )
         conn.execute(
             "UPDATE sessions SET message_count = message_count + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (session_id,)
@@ -189,7 +197,7 @@ def get_session_messages(session_id: str) -> List[Dict[str, Any]]:
     """Get all messages for a session, with parsed UI metadata."""
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT * FROM chats WHERE session_id = ? ORDER BY timestamp ASC",
+            "SELECT * FROM chats WHERE session_id = ? ORDER BY timestamp ASC, id ASC",
             (session_id,)
         ).fetchall()
         messages: List[Dict[str, Any]] = []
@@ -204,13 +212,15 @@ def get_recent_sessions(limit: int = 20) -> List[Dict[str, Any]]:
     """Get recent sessions with their latest message."""
     with get_db() as conn:
         rows = conn.execute("""
-            SELECT s.*,
+            SELECT s.id, s.title, s.created_at, s.model, s.message_count,
                    strftime('%Y-%m-%dT%H:%M:%SZ', s.updated_at) as updated_at,
-                   (SELECT content FROM chats WHERE session_id = s.id ORDER BY timestamp DESC LIMIT 1) as last_message,
-                   (SELECT timestamp FROM chats WHERE session_id = s.id ORDER BY timestamp DESC LIMIT 1) as last_timestamp
+                   (SELECT content FROM chats WHERE session_id = s.id
+                    ORDER BY timestamp DESC, id DESC LIMIT 1) as last_message,
+                   (SELECT timestamp FROM chats WHERE session_id = s.id
+                    ORDER BY timestamp DESC, id DESC LIMIT 1) as last_timestamp
             FROM sessions s
             WHERE s.message_count > 0
-            ORDER BY s.updated_at DESC
+            ORDER BY s.updated_at DESC, s.rowid DESC
             LIMIT ?
         """, (limit,)).fetchall()
         return [dict(row) for row in rows]
@@ -219,10 +229,10 @@ def get_recent_sessions(limit: int = 20) -> List[Dict[str, Any]]:
 def delete_session(session_id: str) -> bool:
     """Delete one saved conversation (messages + session row)."""
     with get_db() as conn:
-        conn.execute("DELETE FROM chats WHERE session_id = ?", (session_id,))
-        cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        messages = conn.execute("DELETE FROM chats WHERE session_id = ?", (session_id,))
+        session = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         conn.commit()
-        return cursor.rowcount > 0
+        return messages.rowcount > 0 or session.rowcount > 0
 
 
 def update_session_title(session_id: str, title: str):

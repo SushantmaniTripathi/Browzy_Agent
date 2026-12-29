@@ -81,8 +81,8 @@ def test_messages_roundtrip_with_metadata_and_session_summary():
         assert session["id"] == "sess-1"
         assert session["title"] == "hello"
         assert session["message_count"] == 2
-        assert session["last_message"] in {"hello", "hi there"}
-        assert session["updated_at"]
+        assert session["last_message"] == "hi there"
+        assert session["updated_at"].endswith("Z")
 
 
 def test_corrupt_message_metadata_is_ignored():
@@ -168,6 +168,39 @@ def test_get_db_path_creates_parent_directory():
             assert path.parent.is_dir()
         finally:
             db.DB_PATH = original
+
+
+def test_messages_within_one_second_keep_insertion_order():
+    with fresh_db() as database:
+        for index in range(5):
+            database.save_message("sess-order", "user", f"message-{index}")
+        messages = database.get_session_messages("sess-order")
+        assert [m["content"] for m in messages] == [f"message-{index}" for index in range(5)]
+        session = database.get_recent_sessions()[0]
+        assert session["last_message"] == "message-4"
+
+
+def test_session_title_is_filled_when_first_message_is_from_assistant():
+    with fresh_db() as database:
+        database.save_message("sess-title", "assistant", "Welcome!")
+        assert database.get_recent_sessions()[0]["title"] == "New Chat"
+        database.save_message("sess-title", "user", "play lofi on youtube")
+        assert database.get_recent_sessions()[0]["title"] == "play lofi on youtube"
+        # A later user message must not overwrite the real title.
+        database.save_message("sess-title", "user", "another command")
+        assert database.get_recent_sessions()[0]["title"] == "play lofi on youtube"
+
+
+def test_delete_session_also_removes_legacy_orphan_messages():
+    with fresh_db() as database:
+        with database.get_db() as conn:
+            conn.execute(
+                "INSERT INTO chats (session_id, role, content) VALUES (?, ?, ?)",
+                ("ghost", "user", "orphan"),
+            )
+            conn.commit()
+        assert database.delete_session("ghost") is True
+        assert database.get_session_messages("ghost") == []
 
 
 def test_task_and_message_json_columns_are_decoded_safely():
