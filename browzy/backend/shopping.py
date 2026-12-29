@@ -115,22 +115,33 @@ def parse_price(raw: Any) -> Optional[float]:
     text = str(raw)
 
     values: List[float] = []
+    discounted: List[float] = []
     for match in PRICE_RE.finditer(text):
         # Look only at the text before the next price; a card reads
         # "₹69,999 ₹79,999 12% off", so the "%" belongs to the second number.
         before = text[max(0, match.start() - 24): match.start()].lower()
         if re.search(r"(emi|month|/mo|per month)\b", before):
             continue
-        tail = text[match.end(): match.end() + 20]
-        tail = re.split(r"[₹$€£¥]|Rs\.?|INR|USD|EUR|GBP", tail, maxsplit=1)[0].lower()
-        if re.search(r"(off\b|%|month|/mo|emi|save)", tail):
-            continue
         digits = NUMBER_RE.search(match.group(0))
         if not digits:
             continue
         value = _to_number(digits.group(0))
-        if value is not None:
-            values.append(value)
+        if value is None:
+            continue
+        tail = text[match.end(): match.end() + 20]
+        tail = re.split(r"[₹$€£¥]|Rs\.?|INR|USD|EUR|GBP", tail, maxsplit=1)[0].lower()
+        if re.search(r"(month|/mo|emi)", tail):
+            continue
+        if re.search(r"(off\b|%|save)", tail):
+            # The price before a discount note is usually the struck-through
+            # MRP, but cards with a single "₹1,499 11% off" price are common
+            # too, so keep it only as a fallback when nothing else parses.
+            discounted.append(value)
+            continue
+        values.append(value)
+
+    if not values and discounted:
+        values = discounted
 
     if not values and not PRICE_RE.search(text):
         # No currency at all: only accept a plausible plain price. This keeps

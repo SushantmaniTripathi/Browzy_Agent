@@ -38,6 +38,13 @@ def test_parse_price_ignores_discount_and_emi_figures():
     assert parse_price("\u20b91,999 (\u20b91,499)") == 1499
 
 
+def test_parse_price_keeps_a_discounted_price_when_it_is_the_only_one():
+    assert parse_price("\u20b91,499 11% off") == 1499
+    assert parse_price("\u20b91,499 (11% off)") == 1499
+    # With a second, undiscounted price the first one still wins.
+    assert parse_price("\u20b969,999 \u20b979,999 12% off") == 69999
+
+
 def test_parse_price_rejects_empty_and_tiny_values():
     assert parse_price(None) is None
     assert parse_price("") is None
