@@ -323,6 +323,34 @@ def test_click_returns_error_without_a_page():
     assert asyncio.run(driver.click(0)) == {"ok": False, "error": "no page"}
 
 
+def test_click_and_type_reject_invalid_or_negative_element_ids():
+    page = FakePage()
+    driver, _ = make_driver(page)
+    for bad in ("nope", None, 1.5, -1, "-2"):
+        assert asyncio.run(driver.click(bad)) == {
+            "ok": False,
+            "error": "invalid element id",
+        }
+        assert asyncio.run(driver.type_text(bad, "x", False)) == {
+            "ok": False,
+            "error": "invalid element id",
+        }
+    assert page.locator_specs == []
+    assert page.keyboard.typed == []
+
+
+def test_click_dom_fallback_skips_disabled_controls():
+    page = FakePage()
+    page.locator_click_error = RuntimeError("intercepted")
+    page.dom_click_result = False
+    driver, _ = make_driver(page)
+    result = asyncio.run(driver.click(7))
+    assert result["ok"] is False
+    fallback_script = page.scripts[-1][0]
+    assert "e.disabled" in fallback_script
+    assert "aria-disabled" in fallback_script
+
+
 def test_type_text_clears_fills_types_and_optionally_submits():
     page = FakePage()
     driver, _ = make_driver(page)

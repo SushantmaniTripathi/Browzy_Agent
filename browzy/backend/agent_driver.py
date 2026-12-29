@@ -165,11 +165,26 @@ class PlaywrightDriver:
         await page.goto(url, wait_until="domcontentloaded", timeout=30000)
         await self._dismiss_fn(page)
 
+    @staticmethod
+    def _element_id(el_id: Any) -> Optional[int]:
+        if isinstance(el_id, bool):
+            return None
+        if isinstance(el_id, float) and not el_id.is_integer():
+            return None
+        try:
+            value = int(el_id)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return value if value >= 0 else None
+
     async def click(self, el_id: int) -> Dict[str, Any]:
         page = await self._get_page()
         if page is None:
             return {"ok": False, "error": "no page"}
-        locator = page.locator(f'[data-bz-id="{int(el_id)}"]').first
+        target_id = self._element_id(el_id)
+        if target_id is None:
+            return {"ok": False, "error": "invalid element id"}
+        locator = page.locator(f'[data-bz-id="{target_id}"]').first
         try:
             await locator.scroll_into_view_if_needed(timeout=2000)
             await locator.click(timeout=4000)
@@ -179,8 +194,9 @@ class PlaywrightDriver:
         try:  # overlays can intercept real clicks; a DOM click still works
             clicked = await page.evaluate(
                 "(i) => { const e = document.querySelector(`[data-bz-id=\"${i}\"]`);"
-                " if (!e) return false; e.click(); return true; }",
-                int(el_id),
+                " if (!e || e.disabled || e.getAttribute('aria-disabled') === 'true')"
+                " return false; e.click(); return true; }",
+                target_id,
             )
             if clicked:
                 return {"ok": True}
@@ -192,7 +208,10 @@ class PlaywrightDriver:
         page = await self._get_page()
         if page is None:
             return {"ok": False, "error": "no page"}
-        locator = page.locator(f'[data-bz-id="{int(el_id)}"]').first
+        target_id = self._element_id(el_id)
+        if target_id is None:
+            return {"ok": False, "error": "invalid element id"}
+        locator = page.locator(f'[data-bz-id="{target_id}"]').first
         try:
             await locator.scroll_into_view_if_needed(timeout=2000)
             await locator.click(timeout=3000)
