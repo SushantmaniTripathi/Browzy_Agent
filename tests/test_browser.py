@@ -146,6 +146,49 @@ def test_observe_page_returns_ok_false_when_evaluate_fails():
     assert "page crashed" in result["error"]
 
 
+def test_observe_page_rejects_non_dict_and_non_list_payloads():
+    for payload in (None, [], "text"):
+        result = asyncio.run(browser_observation.observe_page(FakePage(evaluate_result=payload)))
+        assert result["ok"] is False
+        assert "unexpected result" in result["error"]
+
+    page = FakePage(
+        evaluate_result={
+            "url": "https://example.com",
+            "elements": "not-a-list",
+            "text": 123,
+            "signature": None,
+        }
+    )
+    result = asyncio.run(browser_observation.observe_page(page))
+    assert result["ok"] is True
+    assert result["elements"] == []
+    assert result["count"] == 0
+    assert result["text"] == "123"
+
+
+def test_observe_page_tolerates_invalid_limit_types():
+    page = FakePage(
+        evaluate_result={
+            "url": "https://example.com",
+            "elements": [{"role": "button", "name": f"b{i}"} for i in range(5)],
+            "text": "z" * 300,
+            "signature": "sig",
+        }
+    )
+    result = asyncio.run(
+        browser_observation.observe_page(page, max_chars="nope", max_elements=None)
+    )
+    assert len(result["elements"]) == 5
+    assert len(result["text"]) == 300
+
+    strict = asyncio.run(
+        browser_observation.observe_page(page, max_chars="500", max_elements="2")
+    )
+    assert len(strict["elements"]) == 2
+    assert len(strict["text"]) == 300
+
+
 def test_page_fingerprint_hashes_and_handles_errors():
     page = FakePage(evaluate_result="raw-state")
     expected = hashlib.sha1(b"raw-state").hexdigest()[:16]

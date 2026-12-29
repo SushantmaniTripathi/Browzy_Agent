@@ -72,6 +72,13 @@ _FINGERPRINT_JS = r"""
 """
 
 
+def _bounded_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 async def observe_page(
     page, max_chars: int = 2500, max_elements: int = 50
 ) -> Dict[str, Any]:
@@ -80,10 +87,13 @@ async def observe_page(
         data = await page.evaluate(_OBSERVE_JS)
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:200]}
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "Page observation returned an unexpected result."}
 
-    all_elements = data.get("elements") or []
-    limit = max(0, min(int(max_elements or 0), 80))
-    text_limit = max(200, min(int(max_chars or 0), 6000))
+    raw_elements = data.get("elements")
+    all_elements = raw_elements if isinstance(raw_elements, list) else []
+    limit = max(0, min(_bounded_int(max_elements, 50), 80))
+    text_limit = max(200, min(_bounded_int(max_chars, 2500), 6000))
     signature = str(data.get("signature") or "")
     return {
         "ok": True,
