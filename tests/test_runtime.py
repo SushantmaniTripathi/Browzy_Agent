@@ -215,6 +215,33 @@ def test_connection_manager_tracks_clients_and_broadcasts():
     asyncio.run(scenario())
 
 
+def test_broadcast_survives_connections_changing_during_send():
+    async def scenario():
+        manager = ConnectionManager()
+        first = FakeWebSocket("first")
+        second = FakeWebSocket("second")
+        await manager.connect(first)
+        await manager.connect(second)
+        newcomer = FakeWebSocket("newcomer")
+
+        def mutate(ws, data):
+            manager.active_connections.discard(second)
+            manager.active_connections.add(newcomer)
+
+        first.on_send = mutate
+        await manager.broadcast({"n": 1})
+        assert first.sent == [{"n": 1}]
+        assert manager.active_connections == {first, newcomer}
+
+        second.on_send = None
+        newcomer.on_send = None
+        await manager.broadcast({"n": 2})
+        assert first.sent[-1] == {"n": 2}
+        assert newcomer.sent == [{"n": 2}]
+
+    asyncio.run(scenario())
+
+
 def test_is_browser_alive_checks_context_pages():
     manager = ConnectionManager()
     assert manager.is_browser_alive() is False

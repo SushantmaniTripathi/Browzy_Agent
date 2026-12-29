@@ -44,7 +44,9 @@ class ConnectionManager:
             return
         data = json.dumps(message)
         disconnected = set()
-        for conn in self.active_connections:
+        # Iterate a snapshot: sending yields to the event loop, during which
+        # clients can connect or disconnect.
+        for conn in list(self.active_connections):
             try:
                 await conn.send_text(data)
             except Exception:
