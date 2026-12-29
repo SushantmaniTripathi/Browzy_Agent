@@ -111,6 +111,24 @@ def test_equidistant_candidates_pick_the_same_word_every_time():
     assert _nearest("aac", {"aaa", "aab"}, 1) == "aaa"
 
 
+def test_blank_and_whitespace_input_are_returned_unchanged():
+    for value in ("", "   ", "\n\t"):
+        assert normalize_typos(value) == (value, [])
+
+
+def test_email_and_url_domains_are_never_rewritten():
+    text = "send the form to hr@yotube.com and open https://yotube.com/x"
+    fixed, notes = normalize_typos(text)
+    assert fixed == text
+    assert notes == []
+
+
+def test_correction_notes_follow_text_order_without_duplicates():
+    fixed, notes = normalize_typos("opne yotube and play lofi")
+    assert fixed == "open youtube and play lofi"
+    assert notes == [("opne", "open"), ("yotube", "youtube")]
+
+
 def test_router_and_parser_accept_typos():
     from browzy.backend.backend import classify_intent, parse_instruction
 
