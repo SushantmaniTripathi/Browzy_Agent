@@ -110,15 +110,29 @@ def _normalize_language(language: Optional[str]) -> Optional[str]:
     """'auto'/'unknown'/'' -> None (auto-detect).  Otherwise a BCP-47 tag."""
     if not language:
         return None
-    value = language.strip()
-    if value.lower() in ("auto", "unknown", "none", "detect"):
+    value = language.strip().replace("_", "-")
+    if not value:
+        return None
+    lowered = value.lower()
+    if lowered in ("auto", "unknown", "none", "detect"):
         return None
     aliases = {
         "hi": "hi-IN", "hindi": "hi-IN",
         "mr": "mr-IN", "marathi": "mr-IN",
         "en": "en-IN", "english": "en-IN",
     }
-    return aliases.get(value.lower(), value)
+    if lowered in aliases:
+        return aliases[lowered]
+    parts = lowered.split("-")
+    if (
+        len(parts) == 2
+        and len(parts[0]) == 2
+        and parts[0].isalpha()
+        and len(parts[1]) == 2
+        and parts[1].isalpha()
+    ):
+        return f"{parts[0]}-{parts[1].upper()}"
+    return value
 
 
 def _iso639(tag: Optional[str]) -> Optional[str]:

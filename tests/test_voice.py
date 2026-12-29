@@ -106,6 +106,16 @@ def test_normalize_language_maps_aliases_and_auto():
     assert voice._normalize_language("hi-IN") == "hi-IN"
 
 
+def test_normalize_language_accepts_underscores_and_mixed_case():
+    assert voice._normalize_language("   ") is None
+    assert voice._normalize_language(" auto ") is None
+    assert voice._normalize_language(" HI ") == "hi-IN"
+    assert voice._normalize_language("hi_IN") == "hi-IN"
+    assert voice._normalize_language("MR-in") == "mr-IN"
+    assert voice._normalize_language("en_us") == "en-US"
+    assert voice._normalize_language("fr") == "fr"
+
+
 def test_iso639_extracts_primary_language():
     assert voice._iso639("hi-IN") == "hi"
     assert voice._iso639("MR-in") == "mr"
