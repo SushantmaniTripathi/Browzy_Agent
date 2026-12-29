@@ -63,10 +63,70 @@ def test_already_correct_text_is_unchanged():
     assert notes == []
 
 
+def test_sentence_case_and_all_caps_are_preserved():
+    fixed, _ = normalize_typos("Opne yotube and play lofi")
+    assert fixed == "Open youtube and play lofi"
+
+    fixed, notes = normalize_typos("OPNE YOTUBE")
+    assert fixed == "OPEN YOUTUBE"
+    assert ("OPNE", "OPEN") in notes
+    assert ("YOTUBE", "YOUTUBE") in notes
+
+    fixed, _ = normalize_typos("Open Yotube")
+    assert fixed == "Open Youtube"
+
+
+def test_departure_arrival_and_itinerary_typos_are_repaired():
+    fixed, notes = normalize_typos(
+        "flgiht from dehli to mumbai with depature and itinerrary on 24 novembar"
+    )
+    assert "departure" in fixed
+    assert "itinerary" in fixed
+    assert ("depature", "departure") in notes
+    assert ("itinerrary", "itinerary") in notes
+
+    fixed, _ = normalize_typos("cheapest airfar from delhi to mumbai next friday")
+    assert "airfare" in fixed
+
+
+def test_command_after_a_polite_prefix_is_repaired():
+    assert normalize_typos("please opne yotube")[0] == "please open youtube"
+    assert normalize_typos("pls opne yotube")[0] == "pls open youtube"
+    # The polite word itself must never be rewritten into a command.
+    assert normalize_typos("hey yotube")[0] == "hey youtube"
+
+
 def test_unknown_site_name_is_not_guessed():
     fixed, notes = normalize_typos("open mycompanyportal and search leave")
     assert fixed == "open mycompanyportal and search leave"
     assert notes == []
+
+
+def test_equidistant_candidates_pick_the_same_word_every_time():
+    from browzy.backend.textfix import _nearest
+
+    # "aac" is one edit from both "aaa" and "aab". Set iteration order is
+    # randomised per process, so the tie-break must be explicit.
+    assert _nearest("aac", {"aab", "aaa"}, 1) == "aaa"
+    assert _nearest("aac", {"aaa", "aab"}, 1) == "aaa"
+
+
+def test_blank_and_whitespace_input_are_returned_unchanged():
+    for value in ("", "   ", "\n\t"):
+        assert normalize_typos(value) == (value, [])
+
+
+def test_email_and_url_domains_are_never_rewritten():
+    text = "send the form to hr@yotube.com and open https://yotube.com/x"
+    fixed, notes = normalize_typos(text)
+    assert fixed == text
+    assert notes == []
+
+
+def test_correction_notes_follow_text_order_without_duplicates():
+    fixed, notes = normalize_typos("opne yotube and play lofi")
+    assert fixed == "open youtube and play lofi"
+    assert notes == [("opne", "open"), ("yotube", "youtube")]
 
 
 def test_router_and_parser_accept_typos():

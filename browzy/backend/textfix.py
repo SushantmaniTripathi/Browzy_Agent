@@ -54,9 +54,13 @@ TRAVEL = {
     "trip", "travel", "airport", "morning", "afternoon", "evening",
     "tomorrow", "today", "passenger", "passengers", "return", "departure",
     "oneway", "roundtrip",
+    # Itinerary details people routinely misspell in a booking request.
+    "depart", "arrival", "itinerary", "airfare", "layover", "nonstop",
 }
 
-POLITE_PREFIXES = {"", "please", "kindly", "hey", "hi", "ok", "okay", "can", "could"}
+POLITE_PREFIXES = {
+    "", "please", "kindly", "hey", "hi", "ok", "okay", "can", "could", "pls", "plz",
+}
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\u2019-]*")
 _PROTECT_RE = re.compile(r"https?://\S+|www\.\S+|\S+@\S+\.\S+")
@@ -98,13 +102,17 @@ def _distance(a: str, b: str, limit: int = 2) -> int:
 
 
 def _nearest(word: str, vocabulary: set, limit: int) -> Optional[str]:
-    """Closest vocabulary entry within ``limit`` edits, or None."""
+    """Closest vocabulary entry within ``limit`` edits, or None.
+
+    Ties are broken alphabetically rather than by set iteration order, so the
+    same typo always maps to the same term on every run and machine.
+    """
     low = word.lower()
     if low in vocabulary:
         return None
     best: Optional[str] = None
     best_distance = limit + 1
-    for candidate in vocabulary:
+    for candidate in sorted(vocabulary):
         if abs(len(candidate) - len(low)) > limit:
             continue
         # Most real typos keep the first letter; requiring it avoids turning a
@@ -115,6 +123,17 @@ def _nearest(word: str, vocabulary: set, limit: int) -> Optional[str]:
         if distance < best_distance:
             best, best_distance = candidate, distance
     return best if best_distance <= limit else None
+
+
+def _match_case(original: str, replacement: str) -> str:
+    """Carry the original token's casing over to its corrected spelling."""
+    if not original or not replacement:
+        return replacement
+    if original.isupper() and len(original) > 1:
+        return replacement.upper()
+    if original[0].isupper() and original[1:].islower():
+        return replacement[:1].upper() + replacement[1:]
+    return replacement
 
 
 def normalize_typos(text: str) -> Tuple[str, List[Tuple[str, str]]]:
@@ -146,10 +165,13 @@ def normalize_typos(text: str) -> Tuple[str, List[Tuple[str, str]]]:
     notes: List[Tuple[str, str]] = []
 
     def replace(token: Tuple[int, int, str], new: str) -> None:
-        if token[2] == new or (token[0], token[1]) in replacements:
+        if (token[0], token[1]) in replacements:
             return
-        replacements[(token[0], token[1])] = new
-        notes.append((token[2], new))
+        corrected = _match_case(token[2], new)
+        if corrected == token[2]:
+            return
+        replacements[(token[0], token[1])] = corrected
+        notes.append((token[2], corrected))
 
     # 1. Command verb at the start (after optional politeness).
     for token in tokens[:2]:
@@ -161,7 +183,7 @@ def normalize_typos(text: str) -> Tuple[str, List[Tuple[str, str]]]:
         candidate = _nearest(token[2], COMMANDS, 1 if len(token[2]) >= 4 else 0)
         if candidate:
             replace(token, candidate)
-        break
+            break
 
     # 2. Site names anywhere (one edit for words of 5+ letters).
     for token in tokens:
