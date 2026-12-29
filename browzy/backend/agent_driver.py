@@ -83,10 +83,23 @@ OBSERVE_JS = r"""
 """
 
 _FP_JS = r"""
-() => location.href + '|' + document.title + '|' +
-  (document.body ? document.body.innerText.length : 0) + '|' +
-  document.querySelectorAll('a[href], button, input').length + '|' +
-  (document.body ? document.body.innerText.slice(0, 300) : '')
+() => {
+  const els = document.querySelectorAll(
+    'a[href], button, input:not([type=hidden]), textarea, select, ' +
+    '[role=button], [role=link], [role=menuitem], [role=tab], [role=option], ' +
+    '[role=searchbox], [role=combobox], [contenteditable="true"], [onclick]'
+  );
+  const labels = [];
+  for (const el of Array.from(els).slice(0, 60)) {
+    const text = (el.innerText || el.value || el.getAttribute('aria-label') || '')
+      .replace(/\s+/g, ' ').trim().slice(0, 40);
+    labels.push((el.getAttribute('role') || el.tagName) + ':' + text);
+  }
+  return location.href + '|' + document.title + '|' +
+    (document.body ? document.body.innerText.length : 0) + '|' +
+    els.length + '|' + labels.join('|') + '|' +
+    (document.body ? document.body.innerText.slice(0, 300) : '');
+}
 """
 
 
@@ -113,9 +126,18 @@ class PlaywrightDriver:
             data = await page.evaluate(OBSERVE_JS)
         except Exception as exc:  # navigation in flight, page closed, ...
             return {"ok": False, "error": str(exc)[:200]}
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "Page observation returned an unexpected result."}
+        raw_elements = data.get("elements")
+        elements = raw_elements if isinstance(raw_elements, list) else []
+        elements = [item for item in elements if isinstance(item, dict)]
+        data["elements"] = elements
         sig = "|".join(
             [str(data.get("url")), str(data.get("title"))]
-            + [f"{e['role']}:{e['name']}" for e in (data.get("elements") or [])[:60]]
+            + [
+                f"{item.get('role', '')}:{item.get('name', '')}"
+                for item in elements[:60]
+            ]
             + [str(data.get("text") or "")[:300]]
         )
         data["fp"] = hashlib.sha1(sig.encode("utf-8")).hexdigest()[:16]
@@ -156,11 +178,26 @@ class PlaywrightDriver:
         await page.goto(url, wait_until="domcontentloaded", timeout=30000)
         await self._dismiss_fn(page)
 
+    @staticmethod
+    def _element_id(el_id: Any) -> Optional[int]:
+        if isinstance(el_id, bool):
+            return None
+        if isinstance(el_id, float) and not el_id.is_integer():
+            return None
+        try:
+            value = int(el_id)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return value if value >= 0 else None
+
     async def click(self, el_id: int) -> Dict[str, Any]:
         page = await self._get_page()
         if page is None:
             return {"ok": False, "error": "no page"}
-        locator = page.locator(f'[data-bz-id="{int(el_id)}"]').first
+        target_id = self._element_id(el_id)
+        if target_id is None:
+            return {"ok": False, "error": "invalid element id"}
+        locator = page.locator(f'[data-bz-id="{target_id}"]').first
         try:
             await locator.scroll_into_view_if_needed(timeout=2000)
             await locator.click(timeout=4000)
@@ -170,8 +207,13 @@ class PlaywrightDriver:
         try:  # overlays can intercept real clicks; a DOM click still works
             clicked = await page.evaluate(
                 "(i) => { const e = document.querySelector(`[data-bz-id=\"${i}\"]`);"
-                " if (!e) return false; e.click(); return true; }",
-                int(el_id),
+                " if (!e || e.disabled || e.getAttribute('aria-disabled') === 'true')"
+                " return false;"
+                " const st = getComputedStyle(e); const r = e.getBoundingClientRect();"
+                " if (r.width < 2 || r.height < 2 || st.visibility === 'hidden'"
+                " || st.display === 'none' || st.opacity === '0') return false;"
+                " e.click(); return true; }",
+                target_id,
             )
             if clicked:
                 return {"ok": True}
@@ -183,7 +225,10 @@ class PlaywrightDriver:
         page = await self._get_page()
         if page is None:
             return {"ok": False, "error": "no page"}
-        locator = page.locator(f'[data-bz-id="{int(el_id)}"]').first
+        target_id = self._element_id(el_id)
+        if target_id is None:
+            return {"ok": False, "error": "invalid element id"}
+        locator = page.locator(f'[data-bz-id="{target_id}"]').first
         try:
             await locator.scroll_into_view_if_needed(timeout=2000)
             await locator.click(timeout=3000)
