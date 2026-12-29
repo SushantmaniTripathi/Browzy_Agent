@@ -170,6 +170,23 @@ def test_get_db_path_creates_parent_directory():
             db.DB_PATH = original
 
 
+def test_task_and_message_json_columns_are_decoded_safely():
+    with fresh_db() as database:
+        database.save_task("task-empty", "noop", result_data={})
+        assert database.get_task("task-empty")["result_data"] == {}
+
+        database.save_task("task-1", "work", result_data={"ok": True})
+        with database.get_db() as conn:
+            conn.execute("UPDATE tasks SET result_data = ? WHERE id = ?", ("{broken", "task-1"))
+            conn.commit()
+        assert database.get_task("task-1")["result_data"] is None
+        recent = {task["id"]: task for task in database.get_recent_tasks(limit=5)}
+        assert recent["task-1"]["result_data"] is None
+
+        database.save_message("sess-1", "user", "hello", metadata={})
+        assert database.get_session_messages("sess-1")[0]["metadata"] == {}
+
+
 def test_foreign_keys_are_enabled_on_every_connection():
     with fresh_db() as database:
         with database.get_db() as conn:

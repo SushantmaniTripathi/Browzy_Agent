@@ -44,6 +44,16 @@ def get_db():
         conn.close()
 
 
+def _decode_json(raw: Optional[str]) -> Any:
+    """Parse a JSON column value, returning None for empty or corrupt data."""
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def init_db():
     """Initialize database with all tables."""
     with get_db() as conn:
@@ -159,7 +169,7 @@ def save_message(session_id: str, role: str, content: str, model: str = None, ms
                 content,
                 model,
                 msg_type,
-                json.dumps(metadata) if metadata else None,
+                json.dumps(metadata) if metadata is not None else None,
             )
         )
         # Update session message count and timestamp
@@ -185,14 +195,7 @@ def get_session_messages(session_id: str) -> List[Dict[str, Any]]:
         messages: List[Dict[str, Any]] = []
         for row in rows:
             message = dict(row)
-            raw = message.get("metadata")
-            if raw:
-                try:
-                    message["metadata"] = json.loads(raw)
-                except (TypeError, ValueError):
-                    message["metadata"] = None
-            else:
-                message["metadata"] = None
+            message["metadata"] = _decode_json(message.get("metadata"))
             messages.append(message)
         return messages
 
@@ -250,31 +253,42 @@ def save_task(task_id: str, instruction: str, state: str = 'idle',
                 total_steps = excluded.total_steps,
                 result_data = excluded.result_data,
                 updated_at = CURRENT_TIMESTAMP
-        """, (task_id, instruction, state, current_step, total_steps, json.dumps(result_data) if result_data else None))
+        """, (
+            task_id,
+            instruction,
+            state,
+            current_step,
+            total_steps,
+            json.dumps(result_data) if result_data is not None else None,
+        ))
         conn.commit()
 
 
 def get_task(task_id: str) -> Optional[Dict[str, Any]]:
-    """Get a task by ID."""
+    """Get a task by ID with decoded result_data."""
     with get_db() as conn:
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if row:
             data = dict(row)
-            if data.get('result_data'):
-                data['result_data'] = json.loads(data['result_data'])
+            data["result_data"] = _decode_json(data.get("result_data"))
             return data
         return None
 
 
 def get_recent_tasks(limit: int = 20) -> List[Dict[str, Any]]:
-    """Get recent tasks."""
+    """Get recent tasks with decoded result_data."""
     with get_db() as conn:
         rows = conn.execute("""
             SELECT * FROM tasks
             ORDER BY updated_at DESC
             LIMIT ?
         """, (limit,)).fetchall()
-        return [dict(row) for row in rows]
+        tasks: List[Dict[str, Any]] = []
+        for row in rows:
+            task = dict(row)
+            task["result_data"] = _decode_json(task.get("result_data"))
+            tasks.append(task)
+        return tasks
 
 
 # ============================================================================
