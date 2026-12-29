@@ -144,8 +144,11 @@ def parse_price(raw: Any) -> Optional[float]:
         values = discounted
 
     if not values and not PRICE_RE.search(text):
-        # No currency at all: only accept a plausible plain price. This keeps
-        # rating counts ("19 product ratings") out of the results.
+        # No currency at all: only accept a plausible plain price. Rating and
+        # review counts ("1,234 product ratings") are large enough to pass the
+        # >=100 filter, so reject those cards explicitly.
+        if re.search(r"\b(?:ratings?|reviews?|stars?|out of 5)\b", text, re.IGNORECASE):
+            return None
         for token in NUMBER_RE.findall(text):
             value = _to_number(token)
             if value is not None and value >= 100:

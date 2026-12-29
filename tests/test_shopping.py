@@ -52,6 +52,13 @@ def test_parse_price_rejects_empty_and_tiny_values():
     assert parse_price("19 product ratings") is None
 
 
+def test_parse_price_ignores_large_rating_and_review_counts():
+    assert parse_price("4.5 out of 5 stars 1,234 product ratings") is None
+    assert parse_price("1,234 reviews") is None
+    # A plain numeric price without a currency symbol still parses.
+    assert parse_price("1,299") == 1299
+
+
 def test_matches_query_requires_the_requested_model():
     assert matches_query("Apple iPhone 15 (128 GB)", "iPhone 15")
     assert not matches_query("Samsung Galaxy S24", "iPhone 15")
