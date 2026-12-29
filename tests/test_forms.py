@@ -153,6 +153,19 @@ def test_match_field_key_uses_autocomplete_and_available_keys():
     assert forms.match_field_key(field(label="Something unrelated"), forms.SCHEMA_KEYS) is None
 
 
+def test_save_profile_is_atomic_and_keeps_old_vault_on_failure():
+    with temp_profile() as profile_path:
+        forms.save_profile({"email": "first@example.com"})
+        assert [p.name for p in profile_path.parent.iterdir()] == ["profile.json"]
+
+        from unittest import mock
+
+        with mock.patch.object(forms.os, "replace", side_effect=OSError("boom")):
+            forms.save_profile({"email": "second@example.com"})
+        assert forms.load_profile() == {"email": "first@example.com"}
+        assert [p.name for p in profile_path.parent.iterdir()] == ["profile.json"]
+
+
 def test_autofill_with_explicit_profile_does_not_overwrite_saved_vault():
     with temp_profile():
         forms.save_profile({"email": "saved@example.com"})

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -215,6 +216,22 @@ def load_sources() -> List[Dict[str, Any]]:
     return _read_store()["sources"]
 
 
+def _atomic_write(path: Path, text: str) -> None:
+    """Write via a sibling temp file so a crash never leaves a half-written vault."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def save_profile(
     profile: Dict[str, str], sources: Optional[List[Dict[str, Any]]] = None
 ) -> None:
@@ -227,9 +244,9 @@ def save_profile(
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
     try:
-        PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        PROFILE_PATH.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        _atomic_write(
+            PROFILE_PATH,
+            json.dumps(payload, indent=2, ensure_ascii=False),
         )
     except Exception as exc:
         print(f"[Forms] Could not save profile: {exc}", flush=True)
