@@ -9,11 +9,18 @@ from typing import List, Dict, Any, Optional
 from contextlib import contextmanager
 
 
-DB_PATH = (
-    Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Browzy" / "browzy.db"
-    if os.name == "nt"
-    else Path.home() / ".browzy" / "browzy.db"
-)
+def _default_db_path() -> Path:
+    """Resolve the database location, honouring BROWZY_DATA_DIR when set."""
+    override = os.environ.get("BROWZY_DATA_DIR", "").strip()
+    if override:
+        return Path(override) / "browzy.db"
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        return base / "Browzy" / "browzy.db"
+    return Path.home() / ".browzy" / "browzy.db"
+
+
+DB_PATH = _default_db_path()
 
 
 def get_db_path() -> Path:

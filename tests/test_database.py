@@ -133,6 +133,43 @@ def test_tasks_upsert_and_fetch():
         assert [t["id"] for t in recent] == ["task-1"]
 
 
+def test_default_db_path_honors_data_dir_override_and_platform_defaults():
+    saved = {key: os.environ.get(key) for key in ("BROWZY_DATA_DIR", "LOCALAPPDATA", "HOME")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["BROWZY_DATA_DIR"] = tmp
+            assert db._default_db_path() == Path(tmp) / "browzy.db"
+
+            os.environ.pop("BROWZY_DATA_DIR", None)
+            local = Path(tmp) / "local"
+            home = Path(tmp) / "home"
+            os.environ["LOCALAPPDATA"] = str(local)
+            os.environ["HOME"] = str(home)
+            if os.name == "nt":
+                expected = local / "Browzy" / "browzy.db"
+            else:
+                expected = home / ".browzy" / "browzy.db"
+            assert db._default_db_path() == expected
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def test_get_db_path_creates_parent_directory():
+    original = db.DB_PATH
+    with tempfile.TemporaryDirectory() as tmp:
+        db.DB_PATH = Path(tmp) / "nested" / "browzy.db"
+        try:
+            path = db.get_db_path()
+            assert path == db.DB_PATH
+            assert path.parent.is_dir()
+        finally:
+            db.DB_PATH = original
+
+
 def test_vault_profiles_save_update_and_delete():
     with fresh_db() as database:
         database.save_vault_profile("p1", "Personal")
