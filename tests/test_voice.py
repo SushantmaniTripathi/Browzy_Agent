@@ -169,6 +169,36 @@ def test_provider_status_reports_configured_groq():
     assert "groq" in status["message"].lower()
 
 
+def test_provider_status_marks_explicit_provider_without_key_as_not_ready():
+    with tempfile.TemporaryDirectory() as tmp:
+        missing = [Path(tmp) / ".env"]
+        with clean_env(BROWZY_STT_PROVIDER="groq"), patched_env_paths(missing):
+            status = voice.provider_status()
+        assert status["ready"] is False
+        assert status["provider"] == "groq"
+        assert "GROQ_API_KEY" in status["message"]
+
+        with clean_env(BROWZY_STT_PROVIDER="sarvam"), patched_env_paths(missing):
+            status = voice.provider_status()
+        assert status["ready"] is False
+        assert "SARVAM_API_KEY" in status["message"]
+
+
+def test_provider_status_rejects_unknown_provider_and_xai_key():
+    with tempfile.TemporaryDirectory() as tmp:
+        missing = [Path(tmp) / ".env"]
+        with clean_env(BROWZY_STT_PROVIDER="bogus"), patched_env_paths(missing):
+            status = voice.provider_status()
+        assert status["ready"] is False
+        assert "Unknown BROWZY_STT_PROVIDER" in status["message"]
+
+        with clean_env(GROQ_API_KEY="xai-test"), patched_env_paths(missing):
+            status = voice.provider_status()
+        assert status["ready"] is False
+        assert "xAI" in status["message"]
+        assert "console.groq.com/keys" in status["message"]
+
+
 def test_error_detail_handles_common_payload_shapes():
     assert voice._error_detail(FakeResponse(payload={"error": {"message": "bad key"}})) == "bad key"
     assert voice._error_detail(FakeResponse(payload={"error": "nope"})) == "nope"

@@ -163,15 +163,24 @@ def _model_for(provider: str) -> str:
     }.get(provider, "")
 
 
+_PROVIDER_KEY_VARS = {
+    "groq": "GROQ_API_KEY",
+    "sarvam": "SARVAM_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "deepgram": "DEEPGRAM_API_KEY",
+}
+
+
+def _provider_key(provider: str) -> str:
+    if provider == "groq":
+        return _groq_key()
+    return _env(_PROVIDER_KEY_VARS.get(provider, ""))
+
+
 def _missing_message(provider: Optional[str] = None) -> str:
     env_path = ENV_PATHS[0]
     if provider and provider != "local":
-        var = {
-            "groq": "GROQ_API_KEY",
-            "sarvam": "SARVAM_API_KEY",
-            "openai": "OPENAI_API_KEY",
-            "deepgram": "DEEPGRAM_API_KEY",
-        }.get(provider, "BROWZY_STT_PROVIDER")
+        var = _PROVIDER_KEY_VARS.get(provider, "BROWZY_STT_PROVIDER")
         return (
             f"Voice input is set to {provider}, but {var} is empty.\n\n"
             f"Add this line to {env_path} and restart Browzy:\n{var}=your-key"
@@ -216,6 +225,22 @@ def provider_status() -> Dict[str, Any]:
                 "BROWZY_STT_PROVIDER=local needs the faster-whisper package:\n"
                 "pip install faster-whisper"
             )
+    elif provider not in _PROVIDER_KEY_VARS:
+        status["ready"] = False
+        status["message"] = (
+            f"Unknown BROWZY_STT_PROVIDER={provider!r}. Use groq, sarvam, openai, "
+            "deepgram or local."
+        )
+    elif not _provider_key(provider):
+        status["ready"] = False
+        status["message"] = _missing_message(provider)
+    elif provider == "groq" and _provider_key(provider).startswith("xai-"):
+        status["ready"] = False
+        status["message"] = (
+            "GROQ_API_KEY looks like an xAI Grok key ('xai-...').\n\n"
+            "Browzy uses Groq (https://groq.com) for Whisper speech-to-text. "
+            "Create a free key starting with 'gsk_' at https://console.groq.com/keys."
+        )
     else:
         status["message"] = f"Transcribing with {provider} ({_model_for(provider)})."
     return status
