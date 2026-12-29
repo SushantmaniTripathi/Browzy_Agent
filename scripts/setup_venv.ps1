@@ -21,7 +21,7 @@ Write-Host "Installing Browzy dependencies"
 & $PythonPath -m pip install -r $RequirementsPath
 
 Write-Host "Verifying backend import"
-& $PythonPath -c "import fastapi, httpx, playwright, pydantic; import browzy.backend.backend; print('Browzy environment is ready.')"
+& $PythonPath -c "import fastapi, httpx, playwright, pydantic, pypdf, pypdfium2, docx, rapidocr_onnxruntime; import browzy.backend.backend; print('Browzy environment is ready.')"
 
 Write-Host ""
 Write-Host "Activate this environment with:"
