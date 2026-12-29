@@ -83,10 +83,23 @@ OBSERVE_JS = r"""
 """
 
 _FP_JS = r"""
-() => location.href + '|' + document.title + '|' +
-  (document.body ? document.body.innerText.length : 0) + '|' +
-  document.querySelectorAll('a[href], button, input').length + '|' +
-  (document.body ? document.body.innerText.slice(0, 300) : '')
+() => {
+  const els = document.querySelectorAll(
+    'a[href], button, input:not([type=hidden]), textarea, select, ' +
+    '[role=button], [role=link], [role=menuitem], [role=tab], [role=option], ' +
+    '[role=searchbox], [role=combobox], [contenteditable="true"], [onclick]'
+  );
+  const labels = [];
+  for (const el of Array.from(els).slice(0, 60)) {
+    const text = (el.innerText || el.value || el.getAttribute('aria-label') || '')
+      .replace(/\s+/g, ' ').trim().slice(0, 40);
+    labels.push((el.getAttribute('role') || el.tagName) + ':' + text);
+  }
+  return location.href + '|' + document.title + '|' +
+    (document.body ? document.body.innerText.length : 0) + '|' +
+    els.length + '|' + labels.join('|') + '|' +
+    (document.body ? document.body.innerText.slice(0, 300) : '');
+}
 """
 
 

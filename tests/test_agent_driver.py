@@ -261,6 +261,20 @@ def test_fingerprint_hashes_script_output_and_handles_failures():
     assert asyncio.run(driver.fingerprint()) == ""
 
 
+def test_fingerprint_script_tracks_controls_observed_by_the_driver():
+    script = agent_driver._FP_JS
+    for selector in (
+        "input:not([type=hidden])",
+        "textarea",
+        "select",
+        '[role=button]',
+        '[role=tab]',
+        '[contenteditable="true"]',
+    ):
+        assert selector in script, selector
+    assert "slice(0, 60)" in script
+
+
 def test_settle_returns_true_when_fingerprint_changes_and_waits_for_load():
     page = FakePage()
     page.fp_values = ["changed"]
