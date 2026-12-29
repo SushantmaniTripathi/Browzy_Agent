@@ -22,7 +22,8 @@
     sessionId: null,
     model: null,
     streaming: false,
-    actionBubbleEl: null
+    actionBubbleEl: null,
+    pendingActionEl: null
   };
 
   const els = {};
@@ -106,6 +107,7 @@
     els.chatMessages = document.getElementById('chat-messages');
     els.chatInput = document.getElementById('chat-input');
     els.sendBtn = document.getElementById('send-btn');
+    els.stopTaskBtn = document.getElementById('stop-task-btn');
     els.micBtn = document.getElementById('mic-btn');
     els.voiceStatus = document.getElementById('voice-status');
     els.historySection = document.getElementById('history-section');
@@ -124,6 +126,9 @@
     els.fillPageBtn = document.getElementById('fill-page-btn');
     els.fillHint = document.getElementById('fill-hint');
     els.clearVault = document.getElementById('clear-vault');
+    els.manualFieldKey = document.getElementById('manual-field-key');
+    els.manualFieldValue = document.getElementById('manual-field-value');
+    els.addProfileField = document.getElementById('add-profile-field');
   }
 
   async function loadPreferences() {
@@ -240,6 +245,7 @@
       case 'assistant_start':
         finalizeStreamingMessage();
         state.actionBubbleEl = null;
+        state.pendingActionEl = null;
         setStreaming(true);
         break;
       case 'token':
@@ -253,14 +259,28 @@
         else if (message.data?.state === 'running') setActivity('working');
         break;
       case 'action':
-        setActivity('working');
+        setActivity(message.data?.phase === 'thinking' ? 'thinking' : 'working');
         addActionMessage(message.data);
         break;
+      case 'choices': {
+        // Attach one-click answers to the message that asked the question.
+        const contents = els.chatMessages.querySelectorAll(
+          '.message.assistant .message-content'
+        );
+        addChoiceChips(contents[contents.length - 1], message.data?.options || []);
+        break;
+      }
       case 'done':
         finalizeStreamingMessage();
         state.actionBubbleEl = null;
         setStreaming(false);
         loadHistory();
+        break;
+      case 'stopped':
+        discardEmptyStreamingMessage();
+        state.actionBubbleEl = null;
+        setStreaming(false);
+        addSystemMessage(message.message || 'Stopped the current task.', 'system');
         break;
       case 'models':
         handleModels(message.data, message.selected);
@@ -314,6 +334,10 @@
     state.streaming = streaming;
     if (els.sendBtn) {
       els.sendBtn.disabled = !state.connected || streaming;
+    }
+    if (els.stopTaskBtn) {
+      els.stopTaskBtn.hidden = !streaming;
+      els.stopTaskBtn.disabled = !streaming;
     }
     if (!streaming) {
       setActivity(null);
@@ -510,6 +534,46 @@
     scrollToBottom();
   }
 
+  // One-click answers ("One way" / "Round trip"). They survive a history
+  // reload because the backend stores them with the assistant message; only
+  // the newest group stays clickable so an old question cannot be re-sent.
+  function addChoiceChips(contentEl, options, enabled = true) {
+    if (!contentEl || !Array.isArray(options) || options.length === 0) return;
+    if (contentEl.querySelector('.choice-chips')) return;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'choice-chips';
+    if (!enabled) wrap.classList.add('is-used');
+
+    options.forEach((option) => {
+      const label = typeof option === 'string' ? option : option && option.label;
+      const value = typeof option === 'string'
+        ? option
+        : option && (option.value || option.label);
+      if (!label || !value) return;
+
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'choice-chip';
+      chip.textContent = label;
+      chip.disabled = !enabled;
+      chip.addEventListener('click', () => {
+        if (state.streaming || chip.disabled) return;
+        wrap.querySelectorAll('.choice-chip').forEach((btn) => {
+          btn.disabled = true;
+        });
+        wrap.classList.add('is-used');
+        sendPrompt(value);
+      });
+      wrap.appendChild(chip);
+    });
+
+    if (wrap.childElementCount > 0) {
+      contentEl.appendChild(wrap);
+      scrollToBottom();
+    }
+  }
+
   function addActionMessage(action) {
     if (!action) return;
     const label = action.label || `Running ${action.tool || 'an action'}`;
@@ -527,10 +591,42 @@
       els.chatMessages.appendChild(msgEl);
     }
 
-    const line = document.createElement('div');
-    line.className = 'action-line';
-    line.textContent = label;
-    bubble.appendChild(line);
+    if (action.phase === 'decision') {
+      // Decisions (retry, alternate site, typo repair) stay in the transcript:
+      // they explain *why* the next browser step is different.
+      const line = document.createElement('div');
+      line.className = 'action-line action-decision';
+      line.textContent = label;
+      bubble.appendChild(line);
+      return;
+    }
+
+    if (action.phase === 'thinking') {
+      // Pulse the current step. Completed steps stay listed above it.
+      if (state.pendingActionEl?.isConnected) {
+        state.pendingActionEl.classList.remove('action-thinking');
+        state.pendingActionEl.classList.add('action-complete');
+        const doneLabel = state.pendingActionEl.dataset.label || state.pendingActionEl.textContent;
+        state.pendingActionEl.textContent = doneLabel;
+      }
+      const line = document.createElement('div');
+      line.className = 'action-line action-thinking';
+      line.dataset.label = label;
+      line.textContent = /^plan:/i.test(label) ? label : `Thinking: ${label}`;
+      bubble.appendChild(line);
+      state.pendingActionEl = line;
+    } else if (state.pendingActionEl?.isConnected) {
+      state.pendingActionEl.classList.remove('action-thinking');
+      state.pendingActionEl.classList.add('action-complete');
+      state.pendingActionEl.textContent = label;
+      state.pendingActionEl.dataset.label = label;
+      state.pendingActionEl = null;
+    } else {
+      const line = document.createElement('div');
+      line.className = 'action-line action-complete';
+      line.textContent = label;
+      bubble.appendChild(line);
+    }
     scrollToBottom();
   }
 
@@ -560,6 +656,11 @@
     });
 
     els.sendBtn.addEventListener('click', sendChatMessage);
+    els.stopTaskBtn?.addEventListener('click', () => {
+      if (!state.streaming) return;
+      els.stopTaskBtn.disabled = true;
+      sendMessage({ type: 'stop_task', session_id: state.sessionId });
+    });
   }
 
   function sendChatMessage() {
@@ -612,6 +713,7 @@
     }
 
     state.actionBubbleEl = null;
+    state.pendingActionEl = null;
     els.chatInput.value = '';
     els.chatInput.style.height = 'auto';
     addUserMessage(value);
@@ -1060,7 +1162,7 @@
       return;
     }
 
-    sessionData.messages.forEach(msg => {
+    sessionData.messages.forEach((msg, index) => {
       if (msg.role === 'user') {
         addUserMessage(msg.content);
       } else if (msg.role === 'assistant') {
@@ -1070,6 +1172,15 @@
         delete bubble.dataset.streaming;
         renderRichText(bubble);
         addDocumentLink(bubble);
+        const choices = Array.isArray(msg.metadata?.choices)
+          ? msg.metadata.choices
+          : [];
+        const isLatest = index === sessionData.messages.length - 1;
+        addChoiceChips(
+          msgEl.querySelector('.message-content'),
+          choices,
+          isLatest
+        );
       } else {
         addSystemMessage(msg.content, msg.type === 'error' ? 'error' : 'system');
       }
@@ -1172,6 +1283,38 @@
 
     els.fillPageBtn.addEventListener('click', fillCurrentForm);
     els.clearVault.addEventListener('click', clearVault);
+    els.addProfileField?.addEventListener('click', addManualProfileField);
+    els.manualFieldValue?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addManualProfileField();
+      }
+    });
+
+    els.vaultSources.addEventListener('click', async (e) => {
+      const button = e.target.closest('.vault-source-remove');
+      if (!button) return;
+      const file = button.dataset.file;
+      if (!file) return;
+      if (!window.confirm(`Remove ${file} and fields stored only from it?`)) return;
+      button.disabled = true;
+      try {
+        const data = await api('/api/profile/source', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file })
+        });
+        vaultState.fields = data.fields || {};
+        vaultState.sources = data.sources || [];
+        vaultState.hasData = Object.keys(vaultState.fields).length > 0;
+        renderVault();
+        setVaultStatus(`Removed ${file} and ${Number(data.removed) || 0} associated field(s).`, 'ok');
+        refreshFormStatus();
+      } catch (err) {
+        setVaultStatus(err.message, 'error');
+        button.disabled = false;
+      }
+    });
 
     els.vaultFields.addEventListener('change', async (e) => {
       const input = e.target.closest('input[data-key]');
@@ -1268,6 +1411,7 @@
     renderVaultCount();
     renderVaultSources();
     renderVaultFields();
+    renderManualFieldOptions();
   }
 
   function renderVaultCount() {
@@ -1290,6 +1434,8 @@
         <span class="source-chip" title="${escapeHtml(source.file || 'document')}">
           <strong>${escapeHtml(source.file || 'document')}</strong>
           <span>${Number(source.fields) || 0} fields</span>
+          <button type="button" class="vault-source-remove" data-file="${escapeHtml(source.file || '')}"
+                  title="Remove this document and its saved fields" aria-label="Remove ${escapeHtml(source.file || 'document')}">✕</button>
         </span>
       `)
       .join('');
@@ -1334,6 +1480,49 @@
         </label>
       `).join('')}
     `).join('');
+  }
+
+  function renderManualFieldOptions() {
+    if (!els.manualFieldKey) return;
+    const current = els.manualFieldKey.value;
+    const options = (vaultState.schema || []).map((field) => ({
+      key: field.key,
+      label: field.label || field.key
+    }));
+    const existing = new Set(options.map((option) => option.key));
+    Object.keys(vaultState.fields).forEach((key) => {
+      if (!existing.has(key)) options.push({ key, label: key.replace(/_/g, ' ') });
+    });
+    els.manualFieldKey.innerHTML = options.map((option) =>
+      `<option value="${escapeHtml(option.key)}">${escapeHtml(option.label)}</option>`
+    ).join('') || '<option value="custom">Custom field</option>';
+    if (current && options.some((option) => option.key === current)) {
+      els.manualFieldKey.value = current;
+    }
+  }
+
+  async function addManualProfileField() {
+    const key = els.manualFieldKey?.value || '';
+    const value = els.manualFieldValue?.value.trim() || '';
+    if (!key || !value) {
+      setVaultStatus('Choose a field and enter a value.', 'error');
+      return;
+    }
+    try {
+      const data = await api('/api/profile/field', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key, value })
+      });
+      vaultState.fields = data.fields || {};
+      vaultState.hasData = Object.keys(vaultState.fields).length > 0;
+      if (els.manualFieldValue) els.manualFieldValue.value = '';
+      renderVault();
+      setVaultStatus('Added the saved field.', 'ok');
+      refreshFormStatus();
+    } catch (err) {
+      setVaultStatus(err.message, 'error');
+    }
   }
 
   async function uploadVaultFile(file) {
@@ -1392,6 +1581,10 @@
     try {
       const data = await api('/api/form/status');
       vaultState.form = data;
+      if (Array.isArray(data.sources)) {
+        vaultState.sources = data.sources;
+        renderVaultSources();
+      }
       const badge = els.formState;
       if (!data.ok) {
         badge.textContent = 'No page';
@@ -1401,6 +1594,10 @@
         badge.className = 'badge badge-success';
       } else if (data.total > 0) {
         badge.textContent = 'Nothing left to fill';
+        badge.className = 'badge badge-info';
+      } else if (data.inputs > 0) {
+        // Fields exist but every one is blocked (search, coupon, OTP, upload).
+        badge.textContent = 'No fillable fields';
         badge.className = 'badge badge-info';
       } else {
         badge.textContent = 'No form found';
@@ -1416,8 +1613,10 @@
         els.fillHint.textContent = 'Open the Browzy browser window, then try again.';
       } else if (!data.has_form && data.total > 0) {
         els.fillHint.textContent = 'Every field Browzy can fill on this page is already filled.';
+      } else if (!data.has_form && data.inputs > 0) {
+        els.fillHint.textContent = 'This page only has fields Browzy must not touch (search, codes, uploads).';
       } else if (!data.has_form) {
-        els.fillHint.textContent = 'Open a signup or checkout form and Browzy will fill its empty fields.';
+        els.fillHint.textContent = 'Open any form — signup, checkout, job application — and Browzy will fill its empty fields.';
       } else {
         els.fillHint.textContent = 'Browzy will fill the empty fields on this page from your vault.';
       }
