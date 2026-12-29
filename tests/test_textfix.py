@@ -63,6 +63,19 @@ def test_already_correct_text_is_unchanged():
     assert notes == []
 
 
+def test_sentence_case_and_all_caps_are_preserved():
+    fixed, _ = normalize_typos("Opne yotube and play lofi")
+    assert fixed == "Open youtube and play lofi"
+
+    fixed, notes = normalize_typos("OPNE YOTUBE")
+    assert fixed == "OPEN YOUTUBE"
+    assert ("OPNE", "OPEN") in notes
+    assert ("YOTUBE", "YOUTUBE") in notes
+
+    fixed, _ = normalize_typos("Open Yotube")
+    assert fixed == "Open Youtube"
+
+
 def test_unknown_site_name_is_not_guessed():
     fixed, notes = normalize_typos("open mycompanyportal and search leave")
     assert fixed == "open mycompanyportal and search leave"
