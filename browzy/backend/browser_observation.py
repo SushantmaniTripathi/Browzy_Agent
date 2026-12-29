@@ -58,11 +58,13 @@ _OBSERVE_JS = r"""
 
 _FINGERPRINT_JS = r"""
 () => {
-  const els = document.querySelectorAll('a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=menuitem], [role=tab]');
+  const els = document.querySelectorAll('a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=menuitem], [role=tab], [contenteditable="true"]');
   const names = [];
   for (const el of Array.from(els).slice(0, 150)) {
     const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
     if (rect.width < 2 || rect.height < 2) continue;
+    if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
     const label = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().slice(0, 40);
     names.push((el.getAttribute('role') || el.tagName) + ':' + label);
   }
@@ -70,6 +72,13 @@ _FINGERPRINT_JS = r"""
   return location.href + '|' + document.title + '|' + names.join('|') + '|' + text;
 }
 """
+
+
+def _bounded_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 async def observe_page(
@@ -80,10 +89,13 @@ async def observe_page(
         data = await page.evaluate(_OBSERVE_JS)
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:200]}
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "Page observation returned an unexpected result."}
 
-    all_elements = data.get("elements") or []
-    limit = max(0, min(int(max_elements or 0), 80))
-    text_limit = max(200, min(int(max_chars or 0), 6000))
+    raw_elements = data.get("elements")
+    all_elements = raw_elements if isinstance(raw_elements, list) else []
+    limit = max(0, min(_bounded_int(max_elements, 50), 80))
+    text_limit = max(200, min(_bounded_int(max_chars, 2500), 6000))
     signature = str(data.get("signature") or "")
     return {
         "ok": True,
