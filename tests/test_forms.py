@@ -153,6 +153,18 @@ def test_match_field_key_uses_autocomplete_and_available_keys():
     assert forms.match_field_key(field(label="Something unrelated"), forms.SCHEMA_KEYS) is None
 
 
+def test_autofill_with_explicit_profile_does_not_overwrite_saved_vault():
+    with temp_profile():
+        forms.save_profile({"email": "saved@example.com"})
+        page = FakePage(email_fields())
+        result = asyncio.run(
+            forms.autofill(page, profile={"email": "explicit@example.com"})
+        )
+        assert result["filled"] == 1
+        assert result["learned"] == 0
+        assert forms.load_profile() == {"email": "saved@example.com"}
+
+
 def test_blocked_field_is_not_matched_even_with_autocomplete():
     meta = field(label="Search by email", autocomplete="email")
     assert forms.is_blocked(meta)

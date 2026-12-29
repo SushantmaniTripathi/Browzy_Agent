@@ -962,7 +962,7 @@ async def autofill(
 
     # Whatever is on the page after filling (typed by Browzy or by the user) is
     # remembered, so the next form of the same kind fills itself.
-    learned = await learn_from_page(page, load_profile(), stable_only=False)
+    learned = await learn_from_page(page, profile, stable_only=False)
 
     return {
         "ok": True,
