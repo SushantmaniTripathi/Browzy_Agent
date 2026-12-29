@@ -66,6 +66,25 @@ def test_price_question_without_a_verb_is_still_a_comparison():
     )
 
 
+def test_additional_hinglish_play_and_search_words():
+    assert (
+        normalize_command("youtube pe arijit singh bajvao")
+        == "play arijit singh on youtube"
+    )
+    assert normalize_command("youtube pe lofi sunao") == "play lofi on youtube"
+    assert normalize_command("google pe news dikhao") == "search news on google"
+    assert normalize_command("youtube pe lofi dikhado") == "search lofi on youtube"
+
+
+def test_polite_shorthand_and_open_variants():
+    assert (
+        normalize_command("youtube pe lofi chala do pls")
+        == "play lofi on youtube"
+    )
+    assert normalize_command("amazon open karo") == "open amazon"
+    assert normalize_command("amazon kholna") == "open amazon"
+
+
 def test_play_without_a_specific_query_keeps_playback_intent():
     assert normalize_command("youtube kholo aur gaana chalao") == "play music on youtube"
     assert normalize_command("spotify pe music chalao") == "play music on spotify"

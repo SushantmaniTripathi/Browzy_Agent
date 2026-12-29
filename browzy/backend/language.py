@@ -92,19 +92,22 @@ COMPARE_WORDS = [
 PLAY_WORDS = [
     "चलाओ", "चलवा", "चला", "चालू कर", "चालू", "बजाओ", "बजा", "वाजवा",
     "वाजव", "लाव", "प्ले कर", "प्ले",
-    "chalao", "chala do", "chalu kar", "chalu", "bajao", "baja", "vajava",
-    "vajav", "lava", "play", "stream", "start",
+    "chalao", "chala do", "chalu kar", "chalu karo", "chalu", "bajao",
+    "baja do", "baja", "bajvao", "sunao", "suna do", "vajava", "vajav",
+    "lava", "play", "stream", "start",
 ]
 SEARCH_WORDS = [
     "खोजो", "खोज", "खोजें", "ढूंढो", "ढूँढो", "ढूंढ", "ढूँढ", "शोधा", "शोध",
     "शोधून", "सर्च कर", "सर्च", "दिखाओ", "दाखवा",
     "search", "khojo", "khoj", "dhoondo", "dhundo", "dhoond", "shodha",
     "shodh", "search kar", "find", "look up", "dikhao", "dakhva",
+    "dikha do", "dikhado",
 ]
 OPEN_WORDS = [
     "खोलो", "खोल", "खोल दो", "खोल द्या", "उघडा", "उघड", "उघडून",
-    "जाओ", "जा", "kholo", "khol do", "khol", "kholiye", "ughada", "ughad",
-    "open kar", "open", "launch", "go to", "jao", "ja",
+    "जाओ", "जा", "kholo", "khol do", "khol", "kholiye", "kholna", "kholne",
+    "khol dena", "ughada", "ughad", "open kar", "open karo", "open",
+    "launch", "go to", "jao", "ja",
 ]
 FILL_FORM = _compile(FILL_FORM_WORDS)
 PRICE_RE = _compile(PRICE_WORDS)
@@ -125,8 +128,8 @@ NON_PRICE_ACTION_ANY = _compile(
 FILLER_WORDS = [
     "कृपया", "ज़रा", "जरा", "थोड़ा", "थोडं", "थोडा", "मला", "मुझे", "मुझको",
     "हमें", "माझ्यासाठी", "मेरे लिए", "मेरेलिए", "बरं", "आता", "जल्दी",
-    "please", "kindly", "for me", "mujhe", "mujhko", "mala", "majhyasathi",
-    "zara", "thoda", "jaldi", "quickly", "bara", "aata",
+    "please", "pls", "plz", "kindly", "for me", "mujhe", "mujhko", "mala",
+    "majhyasathi", "zara", "thoda", "jaldi", "quickly", "bara", "aata",
 ]
 POSTPOSITION_WORDS = [
     "के बारे में", "के बारे", "बारे में", "बारे", "विषयी", "बद्दल",
@@ -170,13 +173,15 @@ ATTACHED_SUFFIX_RE = re.compile(
 # would fire on ordinary English, so the list is deliberately verb-heavy.
 _STRONG_MARKERS = _compile(
     [
-        "kholo", "khol do", "kholiye", "chalao", "chala do", "bajao", "vajava",
-        "vajav", "bharo", "bhar do", "bharun", "bharaycha", "dhoondo", "dhundo",
-        "khojo", "shodha", "ughada", "ughad", "kimat", "keemat", "batao",
-        "sanga", "sangun", "mujhe", "mujhko", "mala", "ahe", "ahet", "nahi",
-        "nahin", "karo", "kar do", "kiti", "kitne", "kitna", "kitni", "daam",
-        "bhav", "tulna", "saransh", "samjhao", "samjavun", "dya", "pahije",
-        "jao",
+        "kholo", "khol do", "kholiye", "kholna", "kholne", "khol dena",
+        "open karo", "chalao", "chala do", "chalu karo", "bajao", "baja do",
+        "bajvao", "sunao", "suna do", "vajava", "vajav", "bharo", "bhar do",
+        "bharun", "bharaycha", "dhoondo", "dhundo", "khojo", "shodha",
+        "dikhao", "dakhva", "dikha do", "dikhado", "ughada", "ughad", "kimat",
+        "keemat", "batao", "sanga", "sangun", "mujhe", "mujhko", "mala",
+        "ahe", "ahet", "nahi", "nahin", "karo", "kar do", "kiti", "kitne",
+        "kitna", "kitni", "daam", "bhav", "tulna", "saransh", "samjhao",
+        "samjavun", "dya", "pahije", "jao",
     ]
 )
 
