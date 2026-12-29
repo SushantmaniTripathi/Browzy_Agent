@@ -69,6 +69,15 @@ def test_unknown_site_name_is_not_guessed():
     assert notes == []
 
 
+def test_equidistant_candidates_pick_the_same_word_every_time():
+    from browzy.backend.textfix import _nearest
+
+    # "aac" is one edit from both "aaa" and "aab". Set iteration order is
+    # randomised per process, so the tie-break must be explicit.
+    assert _nearest("aac", {"aab", "aaa"}, 1) == "aaa"
+    assert _nearest("aac", {"aaa", "aab"}, 1) == "aaa"
+
+
 def test_router_and_parser_accept_typos():
     from browzy.backend.backend import classify_intent, parse_instruction
 

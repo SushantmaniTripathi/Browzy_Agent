@@ -98,13 +98,17 @@ def _distance(a: str, b: str, limit: int = 2) -> int:
 
 
 def _nearest(word: str, vocabulary: set, limit: int) -> Optional[str]:
-    """Closest vocabulary entry within ``limit`` edits, or None."""
+    """Closest vocabulary entry within ``limit`` edits, or None.
+
+    Ties are broken alphabetically rather than by set iteration order, so the
+    same typo always maps to the same term on every run and machine.
+    """
     low = word.lower()
     if low in vocabulary:
         return None
     best: Optional[str] = None
     best_distance = limit + 1
-    for candidate in vocabulary:
+    for candidate in sorted(vocabulary):
         if abs(len(candidate) - len(low)) > limit:
             continue
         # Most real typos keep the first letter; requiring it avoids turning a
