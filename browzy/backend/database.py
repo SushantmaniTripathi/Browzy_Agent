@@ -9,11 +9,18 @@ from typing import List, Dict, Any, Optional
 from contextlib import contextmanager
 
 
-DB_PATH = (
-    Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Browzy" / "browzy.db"
-    if os.name == "nt"
-    else Path.home() / ".browzy" / "browzy.db"
-)
+def _default_db_path() -> Path:
+    """Resolve the database location, honouring BROWZY_DATA_DIR when set."""
+    override = os.environ.get("BROWZY_DATA_DIR", "").strip()
+    if override:
+        return Path(override) / "browzy.db"
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        return base / "Browzy" / "browzy.db"
+    return Path.home() / ".browzy" / "browzy.db"
+
+
+DB_PATH = _default_db_path()
 
 
 def get_db_path() -> Path:
@@ -24,13 +31,27 @@ def get_db_path() -> Path:
 
 @contextmanager
 def get_db():
-    """Context manager for database connections."""
+    """Context manager for database connections with foreign keys enabled."""
     conn = sqlite3.connect(get_db_path())
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
+
+
+def _decode_json(raw: Optional[str]) -> Any:
+    """Parse a JSON column value, returning None for empty or corrupt data."""
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 def init_db():
@@ -148,7 +169,7 @@ def save_message(session_id: str, role: str, content: str, model: str = None, ms
                 content,
                 model,
                 msg_type,
-                json.dumps(metadata) if metadata else None,
+                json.dumps(metadata) if metadata is not None else None,
             )
         )
         # Update session message count and timestamp
@@ -156,6 +177,14 @@ def save_message(session_id: str, role: str, content: str, model: str = None, ms
             "INSERT OR IGNORE INTO sessions (id, title, model) VALUES (?, ?, ?)",
             (session_id, content[:50] if role == 'user' else 'New Chat', model or '')
         )
+        if role == 'user':
+            # A session created by an opening assistant/system message still
+            # gets a meaningful title once the user says something.
+            conn.execute(
+                "UPDATE sessions SET title = ? WHERE id = ? "
+                "AND (title IS NULL OR title = '' OR title = 'New Chat')",
+                (content[:50], session_id),
+            )
         conn.execute(
             "UPDATE sessions SET message_count = message_count + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (session_id,)
@@ -168,20 +197,13 @@ def get_session_messages(session_id: str) -> List[Dict[str, Any]]:
     """Get all messages for a session, with parsed UI metadata."""
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT * FROM chats WHERE session_id = ? ORDER BY timestamp ASC",
+            "SELECT * FROM chats WHERE session_id = ? ORDER BY timestamp ASC, id ASC",
             (session_id,)
         ).fetchall()
         messages: List[Dict[str, Any]] = []
         for row in rows:
             message = dict(row)
-            raw = message.get("metadata")
-            if raw:
-                try:
-                    message["metadata"] = json.loads(raw)
-                except (TypeError, ValueError):
-                    message["metadata"] = None
-            else:
-                message["metadata"] = None
+            message["metadata"] = _decode_json(message.get("metadata"))
             messages.append(message)
         return messages
 
@@ -190,13 +212,15 @@ def get_recent_sessions(limit: int = 20) -> List[Dict[str, Any]]:
     """Get recent sessions with their latest message."""
     with get_db() as conn:
         rows = conn.execute("""
-            SELECT s.*,
+            SELECT s.id, s.title, s.created_at, s.model, s.message_count,
                    strftime('%Y-%m-%dT%H:%M:%SZ', s.updated_at) as updated_at,
-                   (SELECT content FROM chats WHERE session_id = s.id ORDER BY timestamp DESC LIMIT 1) as last_message,
-                   (SELECT timestamp FROM chats WHERE session_id = s.id ORDER BY timestamp DESC LIMIT 1) as last_timestamp
+                   (SELECT content FROM chats WHERE session_id = s.id
+                    ORDER BY timestamp DESC, id DESC LIMIT 1) as last_message,
+                   (SELECT timestamp FROM chats WHERE session_id = s.id
+                    ORDER BY timestamp DESC, id DESC LIMIT 1) as last_timestamp
             FROM sessions s
             WHERE s.message_count > 0
-            ORDER BY s.updated_at DESC
+            ORDER BY s.updated_at DESC, s.rowid DESC
             LIMIT ?
         """, (limit,)).fetchall()
         return [dict(row) for row in rows]
@@ -205,10 +229,10 @@ def get_recent_sessions(limit: int = 20) -> List[Dict[str, Any]]:
 def delete_session(session_id: str) -> bool:
     """Delete one saved conversation (messages + session row)."""
     with get_db() as conn:
-        conn.execute("DELETE FROM chats WHERE session_id = ?", (session_id,))
-        cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        messages = conn.execute("DELETE FROM chats WHERE session_id = ?", (session_id,))
+        session = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         conn.commit()
-        return cursor.rowcount > 0
+        return messages.rowcount > 0 or session.rowcount > 0
 
 
 def update_session_title(session_id: str, title: str):
@@ -239,31 +263,42 @@ def save_task(task_id: str, instruction: str, state: str = 'idle',
                 total_steps = excluded.total_steps,
                 result_data = excluded.result_data,
                 updated_at = CURRENT_TIMESTAMP
-        """, (task_id, instruction, state, current_step, total_steps, json.dumps(result_data) if result_data else None))
+        """, (
+            task_id,
+            instruction,
+            state,
+            current_step,
+            total_steps,
+            json.dumps(result_data) if result_data is not None else None,
+        ))
         conn.commit()
 
 
 def get_task(task_id: str) -> Optional[Dict[str, Any]]:
-    """Get a task by ID."""
+    """Get a task by ID with decoded result_data."""
     with get_db() as conn:
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if row:
             data = dict(row)
-            if data.get('result_data'):
-                data['result_data'] = json.loads(data['result_data'])
+            data["result_data"] = _decode_json(data.get("result_data"))
             return data
         return None
 
 
 def get_recent_tasks(limit: int = 20) -> List[Dict[str, Any]]:
-    """Get recent tasks."""
+    """Get recent tasks with decoded result_data."""
     with get_db() as conn:
         rows = conn.execute("""
             SELECT * FROM tasks
             ORDER BY updated_at DESC
             LIMIT ?
         """, (limit,)).fetchall()
-        return [dict(row) for row in rows]
+        tasks: List[Dict[str, Any]] = []
+        for row in rows:
+            task = dict(row)
+            task["result_data"] = _decode_json(task.get("result_data"))
+            tasks.append(task)
+        return tasks
 
 
 # ============================================================================
@@ -288,15 +323,28 @@ def get_vault_profiles() -> List[Dict[str, Any]]:
 
 
 def save_vault_field(profile_id: str, field_name: str, encrypted_value: str, field_type: str = None):
-    """Save a vault field."""
+    """Insert or update one vault field.
+
+    The table has no schema-level UNIQUE(profile_id, field_name) constraint, so
+    an explicit lookup is used instead of an ON CONFLICT upsert.
+    """
     with get_db() as conn:
-        conn.execute("""
-            INSERT INTO vault_fields (profile_id, field_name, encrypted_value, field_type)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(profile_id, field_name) DO UPDATE SET
-                encrypted_value = excluded.encrypted_value,
-                field_type = excluded.field_type
-        """, (profile_id, field_name, encrypted_value, field_type))
+        existing = conn.execute(
+            "SELECT id FROM vault_fields WHERE profile_id = ? AND field_name = ? "
+            "ORDER BY id LIMIT 1",
+            (profile_id, field_name),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE vault_fields SET encrypted_value = ?, field_type = ? WHERE id = ?",
+                (encrypted_value, field_type, existing["id"]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO vault_fields (profile_id, field_name, encrypted_value, field_type) "
+                "VALUES (?, ?, ?, ?)",
+                (profile_id, field_name, encrypted_value, field_type),
+            )
         conn.commit()
 
 
@@ -311,8 +359,13 @@ def get_vault_fields(profile_id: str) -> List[Dict[str, Any]]:
 
 
 def delete_vault_profile(profile_id: str):
-    """Delete a vault profile and all its fields."""
+    """Delete a vault profile, its fields and detach its documents in one transaction."""
     with get_db() as conn:
+        conn.execute("DELETE FROM vault_fields WHERE profile_id = ?", (profile_id,))
+        conn.execute(
+            "UPDATE vault_documents SET profile_id = NULL WHERE profile_id = ?",
+            (profile_id,),
+        )
         conn.execute("DELETE FROM vault_profiles WHERE id = ?", (profile_id,))
         conn.commit()
 
